@@ -79,4 +79,6 @@ cargo build --release --bin babbs-Setup --features embed-app
 
 ## 📄 License
 
-This project is licensed under the MIT License.
+Babbs is licensed under **GPL-3.0-only**. See [LICENSE](LICENSE).
+
+Earlier releases were published under MIT. Their existing MIT permissions remain in effect. See [LICENSE-MIT](LICENSE-MIT) for the MIT terms. Third-party components retain their respective licenses.

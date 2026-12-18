@@ -86,7 +86,7 @@ jobs:
           Version:        ${VER}
           Release:        1%{?dist}
           Summary:        Lightweight glassmorphic hardware monitor & OSD overlay
-          License:        MIT
+          License:        GPL-3.0-only
           URL:            https://github.com/yafermys/babbs
           %global debug_package %{nil}
 
