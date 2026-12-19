@@ -324,9 +324,10 @@ pub fn download_and_apply_app_update(download_url: &str, en: bool) -> Result<Str
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        crate::taskbar_menu::stop_taskbar_menu_helper();
         let cmd_path = std::env::temp_dir().join("babbs_update.cmd");
         let script = format!(
-            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nmove /y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
+            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\ntaskkill /F /IM babbs.exe >nul 2>&1\r\ntimeout /t 1 /nobreak >nul\r\nmove /y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
             new_exe.display(),
             current_exe.display(),
             current_exe.display()

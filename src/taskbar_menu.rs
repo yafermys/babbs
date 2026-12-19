@@ -21,6 +21,40 @@ impl MenuRect {
     }
 }
 
+/// Normalizes Turkish dotted/dotless I case folding so `"GÖREV YÖNETİCİSİ"` matches `"görev yöneticisi"`.
+pub fn normalize_match_text(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .replace('\u{0307}', "")
+}
+
+/// Returns `true` when a window class name may host a Windows 10/11 taskbar context menu.
+pub fn is_candidate_popup_class(cls: &str) -> bool {
+    let trimmed = cls.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const EXCLUDED: &[&str] = &[
+        "shell_traywnd",
+        "shell_secondarytraywnd",
+        "progman",
+        "workerw",
+        "cabinetwclass",
+        "shell_inputswitchtoplevelwindow",
+        "tasklistthumbnailwnd",
+    ];
+    let lower = trimmed.to_ascii_lowercase();
+    if EXCLUDED.iter().any(|&ex| lower == ex) {
+        return false;
+    }
+    lower == "xaml_windowedpopupclass"
+        || lower == "#32768"
+        || lower == "microsoft.ui.content.popupwindowsitebridge"
+        || lower == "popuphost"
+        || lower.contains("popup")
+        || lower.contains("menu")
+}
+
 /// Pure classifier: returns `true` only when the inspected menu items represent
 /// the Windows 10/11 empty-space taskbar context menu (alongside Task Manager),
 /// never WinX (`Win+X`), Jump Lists, or File Explorer menus.
@@ -71,8 +105,8 @@ pub fn is_taskbar_context_menu_items(items: &[(String, String)]) -> bool {
     ];
 
     for (name, auto_id) in items {
-        let nl = name.trim().to_lowercase();
-        let al = auto_id.trim().to_lowercase();
+        let nl = normalize_match_text(name);
+        let al = normalize_match_text(auto_id);
 
         if WINX_ONLY_NAMES.iter().any(|k| nl.contains(k)) {
             has_winx_only = true;
@@ -85,7 +119,7 @@ pub fn is_taskbar_context_menu_items(items: &[(String, String)]) -> bool {
         }
     }
 
-    has_task_manager && has_taskbar_settings && !has_winx_only
+    !has_winx_only && has_task_manager && (has_taskbar_settings || items.len() <= 5)
 }
 
 /// Computes the screen rect of the Fluent companion button placed directly above
@@ -156,9 +190,12 @@ pub fn close_activate_event(_handle: isize) {}
 // ============================================================================
 #[cfg(windows)]
 mod win {
-    use super::{compute_companion_popup_rect, is_taskbar_context_menu_items, MenuRect};
+    use super::{
+        compute_companion_popup_rect, is_candidate_popup_class, is_taskbar_context_menu_items,
+        normalize_match_text, MenuRect,
+    };
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
@@ -192,19 +229,20 @@ mod win {
         TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        DrawIconEx, EnumWindows, FindWindowW, GetClassNameW, GetClientRect, GetMessageW,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LoadCursorW,
-        LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
-        SetWindowPos, ShowWindow, TranslateMessage, KillTimer, DI_NORMAL, EVENT_OBJECT_DESTROY,
-        EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
-        EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPSTART, HWND_TOPMOST, IDC_HAND,
-        IMAGE_ICON, LR_SHARED, MA_NOACTIVATE, MSG, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
-        WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED,
-        WS_POPUP,
+        BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+        DrawIconEx, EnumWindows, FindWindowW, GetAncestor, GetClassNameW, GetClientRect,
+        GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+        KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
+        SetForegroundWindow, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
+        TranslateMessage, UnhookWindowsHookEx, DI_NORMAL, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+        EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_MENUPOPUPEND,
+        EVENT_SYSTEM_MENUPOPUPSTART, GA_ROOT, HHOOK, HWND_TOPMOST, IDC_HAND, IMAGE_ICON,
+        LR_SHARED, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, OBJID_CLIENT, OBJID_WINDOW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WH_MOUSE_LL,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_DESTROY,
+        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+        WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP,
     };
     const WM_MOUSELEAVE: u32 = 0x02A3;
     use winreg::enums::HKEY_CURRENT_USER;
@@ -219,12 +257,17 @@ mod win {
     const WM_APP_INSPECT_POPUP: u32 = WM_APP + 1;
     const WM_APP_SYNC_POPUP: u32 = WM_APP + 2;
     const WM_APP_HIDE_POPUP: u32 = WM_APP + 3;
+    const WM_APP_TASKBAR_RCLICK: u32 = WM_APP + 4;
 
     const TIMER_WATCHDOG: usize = 1;
     const TIMER_RETRY_PROBE: usize = 2;
+    const TIMER_POST_RCLICK: usize = 3;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const UIA_BUTTON_CONTROL_TYPE_ID: i32 = 50000;
+    const UIA_LIST_ITEM_CONTROL_TYPE_ID: i32 = 50007;
     const UIA_MENU_ITEM_CONTROL_TYPE_ID: i32 = 50011;
+    const UIA_TEXT_CONTROL_TYPE_ID: i32 = 50020;
     const TREE_SCOPE_DESCENDANTS: i32 = 4;
 
     const CLSID_CUI_AUTOMATION: GUID = GUID::from_u128(0xff48dba4_60ef_4201_aa87_54103eef594e);
@@ -277,14 +320,16 @@ mod win {
         target_popup: HWND,
         pending_popup: HWND,
         retry_count: u8,
+        rclick_ticks: u8,
         hovered: bool,
         pressed: bool,
         tracking_mouse: bool,
         light_theme: bool,
         dpi_scale: f32,
-        pid_explorer_cache: HashMap<u32, bool>,
+        pid_shell_cache: HashMap<u32, bool>,
         hook_menu: HWINEVENTHOOK,
         hook_obj: HWINEVENTHOOK,
+        hook_mouse: HHOOK,
     }
 
     impl Default for HelperState {
@@ -296,14 +341,16 @@ mod win {
                 target_popup: std::ptr::null_mut(),
                 pending_popup: std::ptr::null_mut(),
                 retry_count: 0,
+                rclick_ticks: 0,
                 hovered: false,
                 pressed: false,
                 tracking_mouse: false,
                 light_theme: false,
                 dpi_scale: 1.0,
-                pid_explorer_cache: HashMap::new(),
+                pid_shell_cache: HashMap::new(),
                 hook_menu: std::ptr::null_mut(),
                 hook_obj: std::ptr::null_mut(),
+                hook_mouse: std::ptr::null_mut(),
             }
         }
     }
@@ -584,7 +631,38 @@ mod win {
         }
     }
 
-    fn is_explorer_window(hwnd: HWND, cache: &mut HashMap<u32, bool>) -> bool {
+    fn is_window_cloaked(hwnd: HWND) -> bool {
+        type FnDwmGetWindowAttribute =
+            unsafe extern "system" fn(HWND, u32, *mut c_void, u32) -> i32;
+        static DWM_GET: std::sync::OnceLock<Option<FnDwmGetWindowAttribute>> =
+            std::sync::OnceLock::new();
+        let Some(dwm_get) = *DWM_GET.get_or_init(|| {
+            let w = to_wide("dwmapi.dll");
+            unsafe {
+                let m = LoadLibraryW(w.as_ptr());
+                if m.is_null() {
+                    return None;
+                }
+                let p = GetProcAddress(m, b"DwmGetWindowAttribute\0".as_ptr())?;
+                Some(std::mem::transmute(p))
+            }
+        }) else {
+            return false;
+        };
+        let mut cloaked: u32 = 0;
+        // DWMWA_CLOAKED = 14
+        let hr = unsafe {
+            dwm_get(
+                hwnd,
+                14,
+                &mut cloaked as *mut u32 as *mut c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        hr == 0 && cloaked != 0
+    }
+
+    fn is_shell_window(hwnd: HWND, cache: &mut HashMap<u32, bool>) -> bool {
         let mut pid = 0u32;
         unsafe {
             GetWindowThreadProcessId(hwnd, &mut pid);
@@ -595,7 +673,7 @@ mod win {
         if let Some(&cached) = cache.get(&pid) {
             return cached;
         }
-        let mut is_exp = false;
+        let mut is_shell = false;
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if !h.is_null() {
@@ -603,7 +681,10 @@ mod win {
                 let mut len = buf.len() as u32;
                 if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 && len > 0 {
                     let s = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-                    is_exp = s.ends_with(r"\explorer.exe");
+                    is_shell = s.ends_with(r"\explorer.exe")
+                        || s.ends_with(r"\shellhost.exe")
+                        || s.ends_with(r"\startmenuexperiencehost.exe")
+                        || s.ends_with(r"\shellexperiencehost.exe");
                 }
                 let _ = CloseHandle(h);
             }
@@ -611,8 +692,89 @@ mod win {
         if cache.len() > 64 {
             cache.clear();
         }
-        cache.insert(pid, is_exp);
-        is_exp
+        cache.insert(pid, is_shell);
+        is_shell
+    }
+
+    fn is_point_in_any_taskbar(x: i32, y: i32) -> bool {
+        struct Ctx {
+            x: i32,
+            y: i32,
+            inside: bool,
+        }
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam as *mut Ctx);
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let cls = get_window_class_name(hwnd);
+            if cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd" {
+                return 1;
+            }
+            let mut tr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut tr) != 0
+                && ctx.x >= tr.left
+                && ctx.x <= tr.right
+                && ctx.y >= tr.top
+                && ctx.y <= tr.bottom
+            {
+                ctx.inside = true;
+                return 0;
+            }
+            1
+        }
+        let mut ctx = Ctx {
+            x,
+            y,
+            inside: false,
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), (&mut ctx as *mut Ctx) as LPARAM);
+        }
+        ctx.inside
+    }
+
+    fn enumerate_taskbar_popup_candidates(own_popup: HWND, cache: &mut HashMap<u32, bool>) -> Vec<HWND> {
+        struct Ctx<'a> {
+            own_popup: HWND,
+            cache: &'a mut HashMap<u32, bool>,
+            out: Vec<HWND>,
+        }
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam as *mut Ctx<'_>);
+            if hwnd == ctx.own_popup || IsWindowVisible(hwnd) == 0 || is_window_cloaked(hwnd) {
+                return 1;
+            }
+            let cls = get_window_class_name(hwnd);
+            if !is_candidate_popup_class(&cls) {
+                return 1;
+            }
+            if !is_shell_window(hwnd, ctx.cache) {
+                return 1;
+            }
+            if let Some(rc) = get_extended_frame_rect(hwnd) {
+                let w = rc.width();
+                let h = rc.height();
+                if (80..=640).contains(&w) && (24..=640).contains(&h) && is_near_any_taskbar(hwnd) {
+                    ctx.out.push(hwnd);
+                }
+            }
+            1
+        }
+        let mut ctx = Ctx {
+            own_popup,
+            cache,
+            out: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), (&mut ctx as *mut Ctx<'_>) as LPARAM);
+        }
+        ctx.out
     }
 
     fn is_near_any_taskbar(target: HWND) -> bool {
@@ -705,119 +867,186 @@ mod win {
         union_rect: Option<MenuRect>,
     }
 
+    fn read_uia_element_info(el: &ComPtr) -> (i32, String, String, Option<MenuRect>) {
+        unsafe {
+            // get_CurrentControlType [slot 21]
+            type FnGetControlType = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
+            let get_ct: FnGetControlType = el.vtable_slot(21);
+            let mut ct = 0i32;
+            let _ = get_ct(el.as_ptr(), &mut ct);
+
+            // get_CurrentName [slot 23]
+            type FnGetBstr = unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32;
+            let get_name: FnGetBstr = el.vtable_slot(23);
+            let mut name_bstr: *mut u16 = std::ptr::null_mut();
+            let name = if get_name(el.as_ptr(), &mut name_bstr) >= 0 {
+                take_bstr_string(name_bstr)
+            } else {
+                String::new()
+            };
+
+            // get_CurrentAutomationId [slot 29]
+            let get_aid: FnGetBstr = el.vtable_slot(29);
+            let mut aid_bstr: *mut u16 = std::ptr::null_mut();
+            let auto_id = if get_aid(el.as_ptr(), &mut aid_bstr) >= 0 {
+                take_bstr_string(aid_bstr)
+            } else {
+                String::new()
+            };
+
+            // get_CurrentBoundingRectangle [slot 43]
+            type FnGetRect = unsafe extern "system" fn(*mut c_void, *mut RECT) -> i32;
+            let get_rect: FnGetRect = el.vtable_slot(43);
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let rect = if get_rect(el.as_ptr(), &mut rc) >= 0
+                && rc.right > rc.left
+                && rc.bottom > rc.top
+            {
+                Some(MenuRect {
+                    left: rc.left,
+                    top: rc.top,
+                    right: rc.right,
+                    bottom: rc.bottom,
+                })
+            } else {
+                None
+            };
+
+            (ct, name, auto_id, rect)
+        }
+    }
+
+    fn merge_union_rect(acc: &mut Option<MenuRect>, mr: Option<MenuRect>) {
+        if let Some(m) = mr {
+            *acc = Some(match *acc {
+                Some(u) => MenuRect {
+                    left: u.left.min(m.left),
+                    top: u.top.min(m.top),
+                    right: u.right.max(m.right),
+                    bottom: u.bottom.max(m.bottom),
+                },
+                None => m,
+            });
+        }
+    }
+
     fn probe_popup_menu_items(uia: &ComPtr, hwnd: HWND) -> ProbeResult {
         let mut res = ProbeResult {
             items: Vec::new(),
             union_rect: None,
         };
+        let mut fallback_items: Vec<(String, String)> = Vec::new();
+        let mut fallback_rect: Option<MenuRect> = None;
+
         unsafe {
             // IUIAutomation::ElementFromHandle [slot 6]
             type FnElementFromHandle =
                 unsafe extern "system" fn(*mut c_void, HWND, *mut *mut c_void) -> i32;
             let elem_from_hwnd: FnElementFromHandle = uia.vtable_slot(6);
             let mut root_raw: *mut c_void = std::ptr::null_mut();
-            if elem_from_hwnd(uia.as_ptr(), hwnd, &mut root_raw) < 0 || root_raw.is_null() {
-                return res;
-            }
-            let root = ComPtr(root_raw);
+            if elem_from_hwnd(uia.as_ptr(), hwnd, &mut root_raw) >= 0 && !root_raw.is_null() {
+                let root = ComPtr(root_raw);
 
-            // IUIAutomation::CreateTrueCondition [slot 21]
-            type FnCreateTrueCond =
-                unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
-            let create_true: FnCreateTrueCond = uia.vtable_slot(21);
-            let mut cond_raw: *mut c_void = std::ptr::null_mut();
-            if create_true(uia.as_ptr(), &mut cond_raw) < 0 || cond_raw.is_null() {
-                return res;
-            }
-            let cond = ComPtr(cond_raw);
+                // IUIAutomation::CreateTrueCondition [slot 21]
+                type FnCreateTrueCond =
+                    unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
+                let create_true: FnCreateTrueCond = uia.vtable_slot(21);
+                let mut cond_raw: *mut c_void = std::ptr::null_mut();
+                if create_true(uia.as_ptr(), &mut cond_raw) >= 0 && !cond_raw.is_null() {
+                    let cond = ComPtr(cond_raw);
 
-            // IUIAutomationElement::FindAll [slot 6]
-            type FnFindAll =
-                unsafe extern "system" fn(*mut c_void, i32, *mut c_void, *mut *mut c_void) -> i32;
-            let find_all: FnFindAll = root.vtable_slot(6);
-            let mut arr_raw: *mut c_void = std::ptr::null_mut();
-            if find_all(root.as_ptr(), TREE_SCOPE_DESCENDANTS, cond.as_ptr(), &mut arr_raw) < 0
-                || arr_raw.is_null()
-            {
-                return res;
-            }
-            let arr = ComPtr(arr_raw);
+                    // IUIAutomationElement::FindAll [slot 6]
+                    type FnFindAll = unsafe extern "system" fn(
+                        *mut c_void,
+                        i32,
+                        *mut c_void,
+                        *mut *mut c_void,
+                    ) -> i32;
+                    let find_all: FnFindAll = root.vtable_slot(6);
+                    let mut arr_raw: *mut c_void = std::ptr::null_mut();
+                    if find_all(
+                        root.as_ptr(),
+                        TREE_SCOPE_DESCENDANTS,
+                        cond.as_ptr(),
+                        &mut arr_raw,
+                    ) >= 0
+                        && !arr_raw.is_null()
+                    {
+                        let arr = ComPtr(arr_raw);
+                        type FnGetLength = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
+                        type FnGetElement =
+                            unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> i32;
+                        let get_len: FnGetLength = arr.vtable_slot(3);
+                        let get_elem: FnGetElement = arr.vtable_slot(4);
 
-            // IUIAutomationElementArray::get_Length [slot 3], GetElement [slot 4]
-            type FnGetLength = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
-            type FnGetElement =
-                unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> i32;
-            let get_len: FnGetLength = arr.vtable_slot(3);
-            let get_elem: FnGetElement = arr.vtable_slot(4);
-
-            let mut count = 0i32;
-            if get_len(arr.as_ptr(), &mut count) < 0 || count <= 0 {
-                return res;
-            }
-            let count = count.min(64);
-
-            for i in 0..count {
-                let mut el_raw: *mut c_void = std::ptr::null_mut();
-                if get_elem(arr.as_ptr(), i, &mut el_raw) < 0 || el_raw.is_null() {
-                    continue;
+                        let mut count = 0i32;
+                        if get_len(arr.as_ptr(), &mut count) >= 0 && count > 0 {
+                            let count = count.min(64);
+                            for i in 0..count {
+                                let mut el_raw: *mut c_void = std::ptr::null_mut();
+                                if get_elem(arr.as_ptr(), i, &mut el_raw) < 0 || el_raw.is_null() {
+                                    continue;
+                                }
+                                let el = ComPtr(el_raw);
+                                let (ct, name, auto_id, rect) = read_uia_element_info(&el);
+                                if ct == UIA_MENU_ITEM_CONTROL_TYPE_ID {
+                                    merge_union_rect(&mut res.union_rect, rect);
+                                    res.items.push((name, auto_id));
+                                } else if (ct == UIA_TEXT_CONTROL_TYPE_ID
+                                    || ct == UIA_BUTTON_CONTROL_TYPE_ID
+                                    || ct == UIA_LIST_ITEM_CONTROL_TYPE_ID)
+                                    && !name.trim().is_empty()
+                                {
+                                    merge_union_rect(&mut fallback_rect, rect);
+                                    fallback_items.push((name, auto_id));
+                                }
+                            }
+                        }
+                    }
                 }
-                let el = ComPtr(el_raw);
+            }
 
-                // get_CurrentControlType [slot 21]
-                type FnGetControlType = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
-                let get_ct: FnGetControlType = el.vtable_slot(21);
-                let mut ct = 0i32;
-                if get_ct(el.as_ptr(), &mut ct) < 0 || ct != UIA_MENU_ITEM_CONTROL_TYPE_ID {
-                    continue;
+            if res.items.is_empty() && !fallback_items.is_empty() {
+                res.items = fallback_items;
+                res.union_rect = fallback_rect;
+            }
+
+            // Fallback: IUIAutomation::ElementFromPoint [slot 7] for disconnected WinUI 3 XAML trees
+            if res.items.is_empty() {
+                if let Some(frame_rc) = get_extended_frame_rect(hwnd) {
+                    let h = frame_rc.height();
+                    let w = frame_rc.width();
+                    if w >= 40 && h >= 20 {
+                        type FnElementFromPoint =
+                            unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> i32;
+                        let elem_from_pt: FnElementFromPoint = uia.vtable_slot(7);
+                        let cx = frame_rc.left + w / 2;
+                        let mut seen = HashSet::new();
+                        for pct in [20, 40, 60, 80] {
+                            let pt = POINT {
+                                x: cx,
+                                y: frame_rc.top + (h * pct) / 100,
+                            };
+                            let mut el_raw: *mut c_void = std::ptr::null_mut();
+                            if elem_from_pt(uia.as_ptr(), pt, &mut el_raw) >= 0 && !el_raw.is_null()
+                            {
+                                let el = ComPtr(el_raw);
+                                let (_ct, name, auto_id, rect) = read_uia_element_info(&el);
+                                let trimmed = name.trim();
+                                if !trimmed.is_empty() && seen.insert(normalize_match_text(trimmed))
+                                {
+                                    merge_union_rect(&mut res.union_rect, rect);
+                                    res.items.push((name, auto_id));
+                                }
+                            }
+                        }
+                    }
                 }
-
-                // get_CurrentName [slot 23]
-                type FnGetBstr = unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32;
-                let get_name: FnGetBstr = el.vtable_slot(23);
-                let mut name_bstr: *mut u16 = std::ptr::null_mut();
-                let name = if get_name(el.as_ptr(), &mut name_bstr) >= 0 {
-                    take_bstr_string(name_bstr)
-                } else {
-                    String::new()
-                };
-
-                // get_CurrentAutomationId [slot 29]
-                let get_aid: FnGetBstr = el.vtable_slot(29);
-                let mut aid_bstr: *mut u16 = std::ptr::null_mut();
-                let auto_id = if get_aid(el.as_ptr(), &mut aid_bstr) >= 0 {
-                    take_bstr_string(aid_bstr)
-                } else {
-                    String::new()
-                };
-
-                // get_CurrentBoundingRectangle [slot 43]
-                type FnGetRect = unsafe extern "system" fn(*mut c_void, *mut RECT) -> i32;
-                let get_rect: FnGetRect = el.vtable_slot(43);
-                let mut rc = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                if get_rect(el.as_ptr(), &mut rc) >= 0 && rc.right > rc.left && rc.bottom > rc.top {
-                    let mr = MenuRect {
-                        left: rc.left,
-                        top: rc.top,
-                        right: rc.right,
-                        bottom: rc.bottom,
-                    };
-                    res.union_rect = Some(match res.union_rect {
-                        Some(u) => MenuRect {
-                            left: u.left.min(mr.left),
-                            top: u.top.min(mr.top),
-                            right: u.right.max(mr.right),
-                            bottom: u.bottom.max(mr.bottom),
-                        },
-                        None => mr,
-                    });
-                }
-
-                res.items.push((name, auto_id));
             }
         }
         res
@@ -897,16 +1126,51 @@ mod win {
         }
     }
 
+    fn schedule_retry(st: &mut HelperState, target: HWND, is_retry: bool) {
+        if !is_retry {
+            st.pending_popup = target;
+            st.retry_count = 1;
+            unsafe {
+                let _ = SetTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE, 30, None);
+            }
+        } else if st.pending_popup == target && st.retry_count < 6 {
+            st.retry_count += 1;
+            unsafe {
+                let _ = SetTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE, 30, None);
+            }
+        } else if st.pending_popup == target {
+            st.pending_popup = std::ptr::null_mut();
+            st.retry_count = 0;
+            unsafe {
+                let _ = KillTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE);
+            }
+        }
+    }
+
     fn inspect_candidate_popup(target: HWND, is_retry: bool) {
-        if target.is_null() || unsafe { IsWindow(target) } == 0 || unsafe { IsWindowVisible(target) } == 0 {
+        if target.is_null()
+            || unsafe { IsWindow(target) } == 0
+            || unsafe { IsWindowVisible(target) } == 0
+            || is_window_cloaked(target)
+        {
             return;
         }
         HELPER_STATE.with(|cell| {
             let Ok(mut st) = cell.try_borrow_mut() else {
                 return;
             };
-            if !is_explorer_window(target, &mut st.pid_explorer_cache) {
+            if target == st.popup_hwnd {
                 return;
+            }
+            if !is_shell_window(target, &mut st.pid_shell_cache) {
+                return;
+            }
+            match get_extended_frame_rect(target) {
+                Some(rc) if rc.width() >= 40 && rc.height() >= 20 => {}
+                _ => {
+                    schedule_retry(&mut st, target, is_retry);
+                    return;
+                }
             }
             if !is_near_any_taskbar(target) {
                 return;
@@ -919,30 +1183,17 @@ mod win {
             };
             let probe = probe_popup_menu_items(uia, target);
             if probe.items.is_empty() {
-                if !is_retry {
-                    st.pending_popup = target;
-                    st.retry_count = 1;
-                    unsafe {
-                        let _ = SetTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE, 30, None);
-                    }
-                } else if st.pending_popup == target && st.retry_count < 4 {
-                    st.retry_count += 1;
-                    unsafe {
-                        let _ = SetTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE, 30, None);
-                    }
-                } else if st.pending_popup == target {
-                    st.pending_popup = std::ptr::null_mut();
-                    st.retry_count = 0;
-                    unsafe {
-                        let _ = KillTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE);
-                    }
-                }
+                schedule_retry(&mut st, target, is_retry);
                 return;
             }
             unsafe {
                 let _ = KillTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE);
             }
             if is_taskbar_context_menu_items(&probe.items) {
+                unsafe {
+                    let _ = KillTimer(st.ctrl_hwnd, TIMER_POST_RCLICK);
+                }
+                st.rclick_ticks = 0;
                 show_or_sync_companion_popup(&mut st, target, probe.union_rect);
             }
         });
@@ -957,36 +1208,70 @@ mod win {
         _thread: u32,
         _time: u32,
     ) {
-        if hwnd.is_null() || id_object != OBJID_WINDOW {
+        if hwnd.is_null() || (id_object != OBJID_WINDOW && id_object != OBJID_CLIENT) {
             return;
         }
+        let root = {
+            let anc = GetAncestor(hwnd, GA_ROOT);
+            if anc.is_null() {
+                hwnd
+            } else {
+                anc
+            }
+        };
         HELPER_STATE.with(|cell| {
             let Ok(st) = cell.try_borrow() else {
                 return;
             };
-            if st.ctrl_hwnd.is_null() {
+            if st.ctrl_hwnd.is_null() || root == st.popup_hwnd {
                 return;
             }
-            if hwnd == st.target_popup {
+            if root == st.target_popup {
                 match event {
                     EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY | EVENT_SYSTEM_MENUPOPUPEND => {
-                        let _ = PostMessageW(st.ctrl_hwnd, WM_APP_HIDE_POPUP, hwnd as usize, 0);
+                        let _ = PostMessageW(st.ctrl_hwnd, WM_APP_HIDE_POPUP, root as usize, 0);
                         return;
                     }
                     EVENT_OBJECT_LOCATIONCHANGE => {
-                        let _ = PostMessageW(st.ctrl_hwnd, WM_APP_SYNC_POPUP, hwnd as usize, 0);
+                        let _ = PostMessageW(st.ctrl_hwnd, WM_APP_SYNC_POPUP, root as usize, 0);
                         return;
                     }
                     _ => {}
                 }
             }
-            if event == EVENT_OBJECT_SHOW || event == EVENT_SYSTEM_MENUPOPUPSTART {
-                let cls = get_window_class_name(hwnd);
-                if cls == "Xaml_WindowedPopupClass" || cls == "#32768" {
-                    let _ = PostMessageW(st.ctrl_hwnd, WM_APP_INSPECT_POPUP, hwnd as usize, 0);
+            if event == EVENT_OBJECT_SHOW
+                || event == EVENT_SYSTEM_MENUPOPUPSTART
+                || (event == EVENT_OBJECT_LOCATIONCHANGE && st.target_popup.is_null())
+            {
+                let cls = get_window_class_name(root);
+                if is_candidate_popup_class(&cls) {
+                    let _ = PostMessageW(st.ctrl_hwnd, WM_APP_INSPECT_POPUP, root as usize, 0);
                 }
             }
         });
+    }
+
+    unsafe extern "system" fn low_level_mouse_proc(
+        ncode: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if ncode >= 0 && wparam == WM_RBUTTONUP as usize && lparam != 0 {
+            let info = &*(lparam as *const MSLLHOOKSTRUCT);
+            HELPER_STATE.with(|cell| {
+                if let Ok(st) = cell.try_borrow() {
+                    if !st.ctrl_hwnd.is_null() {
+                        let _ = PostMessageW(
+                            st.ctrl_hwnd,
+                            WM_APP_TASKBAR_RCLICK,
+                            info.pt.x as usize,
+                            info.pt.y as isize,
+                        );
+                    }
+                }
+            });
+        }
+        CallNextHookEx(std::ptr::null_mut(), ncode, wparam, lparam)
     }
 
     // ------------------------------------------------------------------------
@@ -1011,7 +1296,10 @@ mod win {
                         return;
                     };
                     if st.target_popup == target {
-                        if IsWindow(target) == 0 || IsWindowVisible(target) == 0 {
+                        if IsWindow(target) == 0
+                            || IsWindowVisible(target) == 0
+                            || is_window_cloaked(target)
+                        {
                             hide_companion_popup(&mut st);
                         } else if let Some(ref uia) = st.uia {
                             let probe = probe_popup_menu_items(uia, target);
@@ -1033,6 +1321,19 @@ mod win {
                 });
                 0
             }
+            WM_APP_TASKBAR_RCLICK => {
+                let x = wparam as i32;
+                let y = lparam as i32;
+                if is_point_in_any_taskbar(x, y) {
+                    HELPER_STATE.with(|cell| {
+                        if let Ok(mut st) = cell.try_borrow_mut() {
+                            st.rclick_ticks = 0;
+                            let _ = SetTimer(st.ctrl_hwnd, TIMER_POST_RCLICK, 35, None);
+                        }
+                    });
+                }
+                0
+            }
             WM_TIMER => {
                 match wparam {
                     TIMER_WATCHDOG => {
@@ -1044,6 +1345,7 @@ mod win {
                             if target.is_null()
                                 || IsWindow(target) == 0
                                 || IsWindowVisible(target) == 0
+                                || is_window_cloaked(target)
                             {
                                 hide_companion_popup(&mut st);
                             }
@@ -1059,6 +1361,35 @@ mod win {
                             inspect_candidate_popup(pending, true);
                         }
                     }
+                    TIMER_POST_RCLICK => {
+                        let (done, candidates) = HELPER_STATE.with(|cell| {
+                            let Ok(mut st) = cell.try_borrow_mut() else {
+                                return (true, Vec::new());
+                            };
+                            if !st.target_popup.is_null() || st.rclick_ticks >= 8 {
+                                st.rclick_ticks = 0;
+                                let _ = KillTimer(st.ctrl_hwnd, TIMER_POST_RCLICK);
+                                return (true, Vec::new());
+                            }
+                            st.rclick_ticks += 1;
+                            let own = st.popup_hwnd;
+                            let cands = enumerate_taskbar_popup_candidates(own, &mut st.pid_shell_cache);
+                            (false, cands)
+                        });
+                        if !done {
+                            for cand in candidates {
+                                inspect_candidate_popup(cand, false);
+                                let found = HELPER_STATE.with(|cell| {
+                                    cell.try_borrow()
+                                        .map(|st| !st.target_popup.is_null())
+                                        .unwrap_or(false)
+                                });
+                                if found {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 0
@@ -1069,6 +1400,7 @@ mod win {
                         return;
                     };
                     hide_companion_popup(&mut st);
+                    let _ = KillTimer(hwnd, TIMER_POST_RCLICK);
                     if !st.hook_menu.is_null() {
                         let _ = UnhookWinEvent(st.hook_menu);
                         st.hook_menu = std::ptr::null_mut();
@@ -1076,6 +1408,10 @@ mod win {
                     if !st.hook_obj.is_null() {
                         let _ = UnhookWinEvent(st.hook_obj);
                         st.hook_obj = std::ptr::null_mut();
+                    }
+                    if !st.hook_mouse.is_null() {
+                        let _ = UnhookWindowsHookEx(st.hook_mouse);
+                        st.hook_mouse = std::ptr::null_mut();
                     }
                     st.uia = None;
                 });
@@ -1444,6 +1780,12 @@ mod win {
                 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
+            let hook_mouse = SetWindowsHookExW(
+                WH_MOUSE_LL,
+                Some(low_level_mouse_proc),
+                std::ptr::null_mut(),
+                0,
+            );
 
             HELPER_STATE.with(|cell| {
                 if let Ok(mut st) = cell.try_borrow_mut() {
@@ -1451,6 +1793,7 @@ mod win {
                     st.popup_hwnd = popup_hwnd;
                     st.hook_menu = hook_menu;
                     st.hook_obj = hook_obj;
+                    st.hook_mouse = hook_mouse;
                 }
             });
 
@@ -1517,6 +1860,30 @@ mod tests {
         ]));
         // Reject empty
         assert!(!is_taskbar_context_menu_items(&[]));
+        // Single-item Windows 11 24H2/26H2 taskbar menu (Turkish uppercase dotted I & normal)
+        assert!(is_taskbar_context_menu_items(&[
+            ("GÖREV YÖNETİCİSİ".into(), "".into()),
+        ]));
+        assert!(is_taskbar_context_menu_items(&[
+            ("Görev Yöneticisi".into(), "".into()),
+        ]));
+        // Reject WinX even if only Task Manager + Device Manager present
+        assert!(!is_taskbar_context_menu_items(&[
+            ("Device Manager".into(), "".into()),
+            ("Task Manager".into(), "".into()),
+        ]));
+    }
+
+    #[test]
+    fn identifies_candidate_popup_classes() {
+        assert!(is_candidate_popup_class("Xaml_WindowedPopupClass"));
+        assert!(is_candidate_popup_class("Microsoft.UI.Content.PopupWindowSiteBridge"));
+        assert!(is_candidate_popup_class("PopupHost"));
+        assert!(is_candidate_popup_class("#32768"));
+        assert!(!is_candidate_popup_class("Shell_TrayWnd"));
+        assert!(!is_candidate_popup_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_candidate_popup_class("CabinetWClass"));
+        assert!(!is_candidate_popup_class("Progman"));
     }
 
     #[test]

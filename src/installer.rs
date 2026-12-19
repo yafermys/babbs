@@ -499,6 +499,9 @@ pub fn migrate_legacy_install_or_sync() -> bool {
                 let cur_ver: String = key.get_value("DisplayVersion").unwrap_or_default();
                 if cur_ver != APP_VERSION {
                     let _ = key.set_value("DisplayVersion", &APP_VERSION);
+                    if is_taskbar_menu_enabled() {
+                        let _ = set_taskbar_menu_for_exe(&current_exe, true);
+                    }
                 }
                 let cur_name: String = key.get_value("DisplayName").unwrap_or_default();
                 if cur_name != "babbs" {
@@ -630,6 +633,8 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
     let target_exe = install_dir.join("babbs.exe");
 
     if source_exe.canonicalize().ok() != target_exe.canonicalize().ok() {
+        crate::taskbar_menu::stop_taskbar_menu_helper();
+        std::thread::sleep(std::time::Duration::from_millis(150));
         fs::copy(source_exe, &target_exe).map_err(|e| format!("Copy error: {}", e))?;
     }
 
