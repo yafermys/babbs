@@ -19,34 +19,80 @@ impl MenuRect {
     pub fn height(&self) -> i32 {
         (self.bottom - self.top).max(0)
     }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
 }
+
+const TASK_MGR_NAMES: &[&str] = &[
+    "görev yöneticisi",
+    "task manager",
+    "task-manager",
+    "gestionnaire des tâches",
+    "administrador de tareas",
+    "gestione attività",
+    "диспетчер задач",
+    "gerenciador de tarefas",
+    "menedżer zadań",
+    "タスク マネージャー",
+    "任务管理器",
+    "작업 관리자",
+];
+
+const TASKBAR_SETTINGS_NAMES: &[&str] = &[
+    "görev çubuğu ayarları",
+    "taskbar settings",
+    "taskleisteneinstellungen",
+    "paramètres de la barre",
+    "configuración de la barra",
+    "impostazioni della barra",
+    "параметры панели задач",
+    "configurações da barra",
+    "ustawienia paska zadań",
+    "タスク バーの設定",
+    "任务栏设置",
+    "작업 표시줄 설정",
+];
+
+const WINX_ONLY_NAMES: &[&str] = &[
+    "aygıt yöneticisi",
+    "device manager",
+    "disk yönetimi",
+    "disk management",
+    "olay görüntüleyici",
+    "event viewer",
+    "bilgisayar yönetimi",
+    "computer management",
+];
 
 /// Normalizes Turkish dotted/dotless I case folding so `"GÖREV YÖNETİCİSİ"` matches `"görev yöneticisi"`.
 pub fn normalize_match_text(s: &str) -> String {
-    s.trim()
-        .to_lowercase()
-        .replace('\u{0307}', "")
+    s.trim().to_lowercase().replace('\u{0307}', "")
 }
 
-/// Returns `true` when a window class name may host a Windows 10/11 taskbar context menu.
+/// Returns `true` for known non-menu shell windows that must never be treated as a context menu.
+pub fn is_excluded_non_menu_class(cls: &str) -> bool {
+    let lower = cls.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "shell_traywnd"
+            | "shell_secondarytraywnd"
+            | "progman"
+            | "workerw"
+            | "cabinetwclass"
+            | "shell_inputswitchtoplevelwindow"
+            | "tasklistthumbnailwnd"
+    )
+}
+
+/// Returns `true` when a window class name commonly hosts a Windows 10/11 taskbar context menu.
 pub fn is_candidate_popup_class(cls: &str) -> bool {
     let trimmed = cls.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_excluded_non_menu_class(trimmed) {
         return false;
     }
-    const EXCLUDED: &[&str] = &[
-        "shell_traywnd",
-        "shell_secondarytraywnd",
-        "progman",
-        "workerw",
-        "cabinetwclass",
-        "shell_inputswitchtoplevelwindow",
-        "tasklistthumbnailwnd",
-    ];
     let lower = trimmed.to_ascii_lowercase();
-    if EXCLUDED.iter().any(|&ex| lower == ex) {
-        return false;
-    }
     lower == "xaml_windowedpopupclass"
         || lower == "#32768"
         || lower == "microsoft.ui.content.popupwindowsitebridge"
@@ -62,47 +108,6 @@ pub fn is_taskbar_context_menu_items(items: &[(String, String)]) -> bool {
     let mut has_task_manager = false;
     let mut has_taskbar_settings = false;
     let mut has_winx_only = false;
-
-    const TASK_MGR_NAMES: &[&str] = &[
-        "görev yöneticisi",
-        "task manager",
-        "task-manager",
-        "gestionnaire des tâches",
-        "administrador de tareas",
-        "gestione attività",
-        "диспетчер задач",
-        "gerenciador de tarefas",
-        "menedżer zadań",
-        "タスク マネージャー",
-        "任务管理器",
-        "작업 관리자",
-    ];
-
-    const TASKBAR_SETTINGS_NAMES: &[&str] = &[
-        "görev çubuğu ayarları",
-        "taskbar settings",
-        "taskleisteneinstellungen",
-        "paramètres de la barre",
-        "configuración de la barra",
-        "impostazioni della barra",
-        "параметры панели задач",
-        "configurações da barra",
-        "ustawienia paska zadań",
-        "タスク バーの設定",
-        "任务栏设置",
-        "작업 표시줄 설정",
-    ];
-
-    const WINX_ONLY_NAMES: &[&str] = &[
-        "aygıt yöneticisi",
-        "device manager",
-        "disk yönetimi",
-        "disk management",
-        "olay görüntüleyici",
-        "event viewer",
-        "bilgisayar yönetimi",
-        "computer management",
-    ];
 
     for (name, auto_id) in items {
         let nl = normalize_match_text(name);
@@ -122,22 +127,65 @@ pub fn is_taskbar_context_menu_items(items: &[(String, String)]) -> bool {
     !has_winx_only && has_task_manager && (has_taskbar_settings || items.len() <= 5)
 }
 
-/// Computes the screen rect of the Fluent companion button placed directly above
-/// (or below if near the top edge) the native Windows taskbar right-click menu.
-pub fn compute_companion_popup_rect(
+/// Extracts localized Task Manager and Taskbar Settings labels from the native menu items.
+pub fn extract_localized_menu_labels(items: &[(String, String)]) -> (String, String) {
+    let mut task_mgr: Option<String> = None;
+    let mut settings: Option<String> = None;
+
+    for (name, auto_id) in items {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let nl = normalize_match_text(trimmed);
+        let al = normalize_match_text(auto_id);
+
+        if task_mgr.is_none()
+            && (TASK_MGR_NAMES.iter().any(|k| nl.contains(k)) || al.contains("taskmanager"))
+        {
+            task_mgr = Some(trimmed.to_string());
+        }
+        if settings.is_none()
+            && (TASKBAR_SETTINGS_NAMES.iter().any(|k| nl.contains(k))
+                || al.contains("taskbarsettings"))
+        {
+            settings = Some(trimmed.to_string());
+        }
+    }
+
+    let tm_is_tr = task_mgr
+        .as_deref()
+        .map(|s| normalize_match_text(s).contains("görev"))
+        .unwrap_or(true);
+    let tm_label = task_mgr.unwrap_or_else(|| "Görev Yöneticisi".to_string());
+    let set_label = settings.unwrap_or_else(|| {
+        if tm_is_tr {
+            "Görev çubuğu ayarları".to_string()
+        } else {
+            "Taskbar settings".to_string()
+        }
+    });
+    (tm_label, set_label)
+}
+
+/// Computes the screen rect of the unified 3-item Windows 11 Fluent menu anchored to
+/// the native taskbar menu's position and clamped strictly inside the monitor.
+pub fn compute_unified_menu_rect(
     menu_rect: MenuRect,
     monitor_rect: MenuRect,
     dpi_scale: f32,
 ) -> MenuRect {
     let scale = dpi_scale.clamp(0.75, 4.0);
-    let width = menu_rect.width().max((180.0 * scale).round() as i32);
-    let height = (40.0 * scale).round() as i32;
-    let gap = (4.0 * scale).round() as i32;
+    let width = menu_rect.width().max((224.0 * scale).round() as i32);
+    let pad_y = (6.0 * scale).round() as i32;
+    let row_h = (36.0 * scale).round() as i32;
+    let sep_h = (9.0 * scale).round() as i32;
+    let height = pad_y * 2 + row_h * 3 + sep_h;
     let margin = 4;
 
-    let mut top = menu_rect.top - gap - height;
+    let mut top = menu_rect.bottom - height;
     if top < monitor_rect.top + margin {
-        top = menu_rect.bottom + gap;
+        top = menu_rect.top;
     }
     let max_top = (monitor_rect.bottom - height - margin).max(monitor_rect.top + margin);
     top = top.clamp(monitor_rect.top + margin, max_top);
@@ -151,6 +199,40 @@ pub fn compute_companion_popup_rect(
         right: left + width,
         bottom: top + height,
     }
+}
+
+/// Returns the 3 row rects (`Görev Yöneticisi`, `babbs`, `Görev çubuğu ayarları`)
+/// and the horizontal divider Y coordinate between Row 1 and Row 2.
+pub fn unified_menu_row_rects(w: i32, h: i32, dpi_scale: f32) -> ([MenuRect; 3], i32) {
+    let scale = dpi_scale.clamp(0.75, 4.0);
+    let inset = (4.0 * scale).round() as i32;
+    let pad_y = (6.0 * scale).round() as i32;
+    let row_h = (36.0 * scale).round() as i32;
+    let sep_h = (9.0 * scale).round() as i32;
+    let right = (w - inset).max(inset + 1);
+
+    let r0 = MenuRect {
+        left: inset,
+        top: pad_y,
+        right,
+        bottom: pad_y + row_h,
+    };
+    let r1 = MenuRect {
+        left: inset,
+        top: pad_y + row_h,
+        right,
+        bottom: pad_y + row_h * 2,
+    };
+    let sep_y = pad_y + row_h * 2 + sep_h / 2;
+    let r2_top = pad_y + row_h * 2 + sep_h;
+    let r2_bottom = (r2_top + row_h).min((h - pad_y).max(r2_top + 1));
+    let r2 = MenuRect {
+        left: inset,
+        top: r2_top,
+        right,
+        bottom: r2_bottom,
+    };
+    ([r0, r1, r2], sep_y)
 }
 
 #[cfg(not(windows))]
@@ -191,8 +273,9 @@ pub fn close_activate_event(_handle: isize) {}
 #[cfg(windows)]
 mod win {
     use super::{
-        compute_companion_popup_rect, is_candidate_popup_class, is_taskbar_context_menu_items,
-        normalize_match_text, MenuRect,
+        compute_unified_menu_rect, extract_localized_menu_labels, is_candidate_popup_class,
+        is_excluded_non_menu_class, is_taskbar_context_menu_items, normalize_match_text,
+        unified_menu_row_rects, MenuRect,
     };
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
@@ -201,6 +284,7 @@ mod win {
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::Command;
+    use std::time::{Duration, Instant};
 
     use windows_sys::core::GUID;
     use windows_sys::Win32::Foundation::{
@@ -209,11 +293,11 @@ mod win {
     };
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-        CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
-        MonitorFromRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-        CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-        FF_DONTCARE, FW_NORMAL, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-        PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+        CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+        InvalidateRect, MonitorFromRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
+        DT_LEFT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -226,23 +310,24 @@ mod win {
     };
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+        SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         DrawIconEx, EnumWindows, FindWindowW, GetAncestor, GetClassNameW, GetClientRect,
         GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
         KillTimer, LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetForegroundWindow, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
-        TranslateMessage, UnhookWindowsHookEx, DI_NORMAL, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-        EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_MENUPOPUPEND,
-        EVENT_SYSTEM_MENUPOPUPSTART, GA_ROOT, HHOOK, HWND_TOPMOST, IDC_HAND, IMAGE_ICON,
-        LR_SHARED, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, OBJID_CLIENT, OBJID_WINDOW,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WH_MOUSE_LL,
-        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_DESTROY,
-        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-        WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP,
+        SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+        SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint,
+        DI_NORMAL, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_MENUPOPUPSTART,
+        GA_ROOT, HHOOK, HWND_TOPMOST, IDC_ARROW, IMAGE_ICON, LR_SHARED, LWA_ALPHA, MSG,
+        MSLLHOOKSTRUCT, OBJID_CLIENT, OBJID_WINDOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SW_HIDE, SW_RESTORE, WA_INACTIVE, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+        WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_OVERLAPPED, WS_POPUP,
     };
     const WM_MOUSELEAVE: u32 = 0x02A3;
     use winreg::enums::HKEY_CURRENT_USER;
@@ -255,11 +340,9 @@ mod win {
     const POPUP_CLASS_NAME: &str = "babbs_TaskbarMenuHelper_PopupCls";
 
     const WM_APP_INSPECT_POPUP: u32 = WM_APP + 1;
-    const WM_APP_SYNC_POPUP: u32 = WM_APP + 2;
     const WM_APP_HIDE_POPUP: u32 = WM_APP + 3;
     const WM_APP_TASKBAR_RCLICK: u32 = WM_APP + 4;
 
-    const TIMER_WATCHDOG: usize = 1;
     const TIMER_RETRY_PROBE: usize = 2;
     const TIMER_POST_RCLICK: usize = 3;
 
@@ -289,10 +372,6 @@ mod win {
             self.0
         }
 
-        fn is_null(&self) -> bool {
-            self.0.is_null()
-        }
-
         unsafe fn vtable_slot<T: Copy>(&self, index: usize) -> T {
             let vtbl_ptr = *(self.0 as *const *const *const c_void);
             let fn_ptr = *vtbl_ptr.add(index);
@@ -317,15 +396,20 @@ mod win {
         ctrl_hwnd: HWND,
         popup_hwnd: HWND,
         uia: Option<ComPtr>,
-        target_popup: HWND,
         pending_popup: HWND,
         retry_count: u8,
+        rclick_pt: Option<(i32, i32)>,
+        rclick_taskbar_rc: Option<MenuRect>,
         rclick_ticks: u8,
-        hovered: bool,
-        pressed: bool,
+        menu_visible: bool,
+        hovered_row: Option<usize>,
+        pressed_row: Option<usize>,
         tracking_mouse: bool,
         light_theme: bool,
         dpi_scale: f32,
+        label_taskmgr: String,
+        label_settings: String,
+        last_replaced_at: Option<Instant>,
         pid_shell_cache: HashMap<u32, bool>,
         hook_menu: HWINEVENTHOOK,
         hook_obj: HWINEVENTHOOK,
@@ -338,15 +422,20 @@ mod win {
                 ctrl_hwnd: std::ptr::null_mut(),
                 popup_hwnd: std::ptr::null_mut(),
                 uia: None,
-                target_popup: std::ptr::null_mut(),
                 pending_popup: std::ptr::null_mut(),
                 retry_count: 0,
+                rclick_pt: None,
+                rclick_taskbar_rc: None,
                 rclick_ticks: 0,
-                hovered: false,
-                pressed: false,
+                menu_visible: false,
+                hovered_row: None,
+                pressed_row: None,
                 tracking_mouse: false,
                 light_theme: false,
                 dpi_scale: 1.0,
+                label_taskmgr: "Görev Yöneticisi".to_string(),
+                label_settings: "Görev çubuğu ayarları".to_string(),
+                last_replaced_at: None,
                 pid_shell_cache: HashMap::new(),
                 hook_menu: std::ptr::null_mut(),
                 hook_obj: std::ptr::null_mut(),
@@ -485,7 +574,7 @@ mod win {
         });
         if let Some(f) = func {
             let dpi = unsafe { f(hwnd) };
-            if dpi >= 72 && dpi <= 480 {
+            if (72..=480).contains(&dpi) {
                 return dpi as f32 / 96.0;
             }
         }
@@ -530,7 +619,7 @@ mod win {
             let border = if light {
                 rgb(0xD8, 0xD8, 0xD8)
             } else {
-                rgb(0x3D, 0x3D, 0x3D)
+                rgb(0x45, 0x41, 0x45)
             };
             let _ = dwm_set(hwnd, 34, &border as *const u32 as *const c_void, 4);
             // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
@@ -696,11 +785,11 @@ mod win {
         is_shell
     }
 
-    fn is_point_in_any_taskbar(x: i32, y: i32) -> bool {
+    fn find_taskbar_rect_at_point(x: i32, y: i32) -> Option<MenuRect> {
         struct Ctx {
             x: i32,
             y: i32,
-            inside: bool,
+            found: Option<MenuRect>,
         }
         unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let ctx = &mut *(lparam as *mut Ctx);
@@ -723,23 +812,120 @@ mod win {
                 && ctx.y >= tr.top
                 && ctx.y <= tr.bottom
             {
-                ctx.inside = true;
+                ctx.found = Some(MenuRect {
+                    left: tr.left,
+                    top: tr.top,
+                    right: tr.right,
+                    bottom: tr.bottom,
+                });
                 return 0;
             }
             1
         }
+        let mut ctx = Ctx { x, y, found: None };
+        unsafe {
+            let _ = EnumWindows(Some(enum_cb), (&mut ctx as *mut Ctx) as LPARAM);
+        }
+        ctx.found
+    }
+
+    fn is_near_any_taskbar(target: HWND) -> bool {
+        let Some(menu_rc) = get_extended_frame_rect(target) else {
+            return false;
+        };
+        struct Ctx {
+            menu_rc: MenuRect,
+            found: bool,
+        }
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam as *mut Ctx);
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let cls = get_window_class_name(hwnd);
+            if cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd" {
+                return 1;
+            }
+            let mut tr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut tr) != 0 {
+                let pad = 96;
+                let m = ctx.menu_rc;
+                if m.right >= tr.left - pad
+                    && m.left <= tr.right + pad
+                    && m.bottom >= tr.top - pad
+                    && m.top <= tr.bottom + pad
+                {
+                    ctx.found = true;
+                    return 0;
+                }
+            }
+            1
+        }
         let mut ctx = Ctx {
-            x,
-            y,
-            inside: false,
+            menu_rc,
+            found: false,
         };
         unsafe {
             let _ = EnumWindows(Some(enum_cb), (&mut ctx as *mut Ctx) as LPARAM);
         }
-        ctx.inside
+        ctx.found
     }
 
-    fn enumerate_taskbar_popup_candidates(own_popup: HWND, cache: &mut HashMap<u32, bool>) -> Vec<HWND> {
+    /// Probes 6 screen points directly above/below the right-clicked taskbar position via
+    /// `WindowFromPoint`, catching any popup window regardless of its window class name.
+    fn probe_popups_near_rclick(rx: i32, tb_rc: MenuRect, own_popup: HWND) -> Vec<HWND> {
+        let mon_rc = get_monitor_rect_for_rect(tb_rc);
+        let mon_mid_y = (mon_rc.top + mon_rc.bottom) / 2;
+        let tb_mid_y = (tb_rc.top + tb_rc.bottom) / 2;
+        let ys = if tb_mid_y >= mon_mid_y {
+            [tb_rc.top - 32, tb_rc.top - 64]
+        } else {
+            [tb_rc.bottom + 32, tb_rc.bottom + 64]
+        };
+        let xs = [rx, rx - 60, rx + 60];
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        unsafe {
+            for y in ys {
+                for x in xs {
+                    let pt = POINT { x, y };
+                    let h = WindowFromPoint(pt);
+                    if h.is_null() {
+                        continue;
+                    }
+                    let anc = GetAncestor(h, GA_ROOT);
+                    let root = if anc.is_null() { h } else { anc };
+                    if root.is_null()
+                        || root == own_popup
+                        || IsWindowVisible(root) == 0
+                        || is_window_cloaked(root)
+                    {
+                        continue;
+                    }
+                    let cls = get_window_class_name(root);
+                    if is_excluded_non_menu_class(&cls) {
+                        continue;
+                    }
+                    if seen.insert(root as usize) {
+                        out.push(root);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Enumerates all visible, uncloaked top-level shell windows near any taskbar with menu-like size.
+    fn enumerate_taskbar_popup_candidates(
+        own_popup: HWND,
+        cache: &mut HashMap<u32, bool>,
+    ) -> Vec<HWND> {
         struct Ctx<'a> {
             own_popup: HWND,
             cache: &'a mut HashMap<u32, bool>,
@@ -751,7 +937,7 @@ mod win {
                 return 1;
             }
             let cls = get_window_class_name(hwnd);
-            if !is_candidate_popup_class(&cls) {
+            if is_excluded_non_menu_class(&cls) {
                 return 1;
             }
             if !is_shell_window(hwnd, ctx.cache) {
@@ -775,55 +961,6 @@ mod win {
             let _ = EnumWindows(Some(enum_cb), (&mut ctx as *mut Ctx<'_>) as LPARAM);
         }
         ctx.out
-    }
-
-    fn is_near_any_taskbar(target: HWND) -> bool {
-        let Some(menu_rc) = get_extended_frame_rect(target) else {
-            return false;
-        };
-        let found = false;
-        struct Ctx {
-            menu_rc: MenuRect,
-            found: bool,
-        }
-        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let ctx = &mut *(lparam as *mut Ctx);
-            if IsWindowVisible(hwnd) == 0 {
-                return 1;
-            }
-            let cls = get_window_class_name(hwnd);
-            if cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd" {
-                return 1;
-            }
-            let mut tr = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if GetWindowRect(hwnd, &mut tr) != 0 {
-                let pad = 96;
-                let expanded_left = tr.left - pad;
-                let expanded_top = tr.top - pad;
-                let expanded_right = tr.right + pad;
-                let expanded_bottom = tr.bottom + pad;
-                let m = ctx.menu_rc;
-                if m.right >= expanded_left
-                    && m.left <= expanded_right
-                    && m.bottom >= expanded_top
-                    && m.top <= expanded_bottom
-                {
-                    ctx.found = true;
-                    return 0;
-                }
-            }
-            1
-        }
-        let mut ctx = Ctx { menu_rc, found };
-        unsafe {
-            let _ = EnumWindows(Some(enum_cb), (&mut ctx as *mut Ctx) as LPARAM);
-        }
-        ctx.found
     }
 
     // ------------------------------------------------------------------------
@@ -1053,33 +1190,58 @@ mod win {
     }
 
     // ------------------------------------------------------------------------
-    // Companion popup show/sync/hide & WinEvent callback
+    // Native menu dismissal & unified 3-item Fluent menu presentation
     // ------------------------------------------------------------------------
-    fn compute_menu_visual_rect(target: HWND, union_rect: Option<MenuRect>, dpi_scale: f32) -> Option<MenuRect> {
-        if let Some(u) = union_rect {
-            let pad = (4.0 * dpi_scale).round() as i32;
-            Some(MenuRect {
-                left: u.left - pad,
-                top: u.top - pad,
-                right: u.right + pad,
-                bottom: u.bottom + pad,
-            })
-        } else {
-            get_extended_frame_rect(target)
+    fn dismiss_native_popup(target: HWND) {
+        unsafe {
+            let inputs = [
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_ESCAPE,
+                            wScan: 0,
+                            dwFlags: 0,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_ESCAPE,
+                            wScan: 0,
+                            dwFlags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                },
+            ];
+            let _ = SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+            if !target.is_null() && IsWindow(target) != 0 {
+                let _ = PostMessageW(target, WM_CLOSE, 0, 0);
+            }
         }
     }
 
-    fn hide_companion_popup(st: &mut HelperState) {
-        st.target_popup = std::ptr::null_mut();
+    fn hide_unified_menu(st: &mut HelperState) {
+        st.menu_visible = false;
         st.pending_popup = std::ptr::null_mut();
         st.retry_count = 0;
-        st.hovered = false;
-        st.pressed = false;
+        st.hovered_row = None;
+        st.pressed_row = None;
         st.tracking_mouse = false;
         unsafe {
             if !st.ctrl_hwnd.is_null() {
-                let _ = KillTimer(st.ctrl_hwnd, TIMER_WATCHDOG);
                 let _ = KillTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE);
+                let _ = KillTimer(st.ctrl_hwnd, TIMER_POST_RCLICK);
             }
             if !st.popup_hwnd.is_null() && IsWindowVisible(st.popup_hwnd) != 0 {
                 let _ = ShowWindow(st.popup_hwnd, SW_HIDE);
@@ -1087,26 +1249,55 @@ mod win {
         }
     }
 
-    fn show_or_sync_companion_popup(
+    fn show_unified_menu(
         st: &mut HelperState,
         target: HWND,
+        items: &[(String, String)],
         union_rect: Option<MenuRect>,
     ) {
+        if let Some(prev) = st.last_replaced_at {
+            if prev.elapsed() < Duration::from_millis(350) {
+                return;
+            }
+        }
         let dpi_scale = get_dpi_scale_for_hwnd(target);
-        let Some(menu_rc) = compute_menu_visual_rect(target, union_rect, dpi_scale) else {
+        let menu_rc = if let Some(u) = union_rect {
+            let pad = (4.0 * dpi_scale).round() as i32;
+            MenuRect {
+                left: u.left - pad,
+                top: u.top - pad,
+                right: u.right + pad,
+                bottom: u.bottom + pad,
+            }
+        } else if let Some(rc) = get_extended_frame_rect(target) {
+            rc
+        } else {
             return;
         };
+
+        let (tm_label, set_label) = extract_localized_menu_labels(items);
         let mon_rc = get_monitor_rect_for_rect(menu_rc);
-        let pop_rc = compute_companion_popup_rect(menu_rc, mon_rc, dpi_scale);
+        let pop_rc = compute_unified_menu_rect(menu_rc, mon_rc, dpi_scale);
         let light = is_system_light_theme();
 
-        st.target_popup = target;
-        st.pending_popup = std::ptr::null_mut();
-        st.retry_count = 0;
+        dismiss_native_popup(target);
+
+        st.label_taskmgr = tm_label;
+        st.label_settings = set_label;
         st.light_theme = light;
         st.dpi_scale = dpi_scale;
+        st.hovered_row = None;
+        st.pressed_row = None;
+        st.menu_visible = true;
+        st.pending_popup = std::ptr::null_mut();
+        st.retry_count = 0;
+        st.rclick_ticks = 0;
+        st.last_replaced_at = Some(Instant::now());
 
         unsafe {
+            let _ = KillTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE);
+            let _ = KillTimer(st.ctrl_hwnd, TIMER_POST_RCLICK);
+            let _ = SetLayeredWindowAttributes(st.popup_hwnd, 0, 244, LWA_ALPHA);
             apply_dwm_popup_style(st.popup_hwnd, light);
             let _ = SetWindowPos(
                 st.popup_hwnd,
@@ -1115,14 +1306,37 @@ mod win {
                 pop_rc.top,
                 pop_rc.width(),
                 pop_rc.height(),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_SHOWWINDOW,
             );
-            let _ = windows_sys::Win32::Graphics::Gdi::InvalidateRect(
-                st.popup_hwnd,
-                std::ptr::null(),
-                0,
-            );
-            let _ = SetTimer(st.ctrl_hwnd, TIMER_WATCHDOG, 45, None);
+            let _ = BringWindowToTop(st.popup_hwnd);
+            let _ = SetForegroundWindow(st.popup_hwnd);
+            let _ = InvalidateRect(st.popup_hwnd, std::ptr::null(), 0);
+        }
+    }
+
+    fn activate_menu_row(row: usize) {
+        HELPER_STATE.with(|cell| {
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                hide_unified_menu(&mut st);
+            }
+        });
+        match row {
+            0 => {
+                let _ = Command::new("taskmgr.exe").spawn();
+            }
+            1 => {
+                if !signal_existing_babbs_to_show() {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = Command::new(exe).spawn();
+                    }
+                }
+            }
+            2 => {
+                let _ = Command::new("explorer.exe")
+                    .arg("ms-settings:taskbar")
+                    .spawn();
+            }
+            _ => {}
         }
     }
 
@@ -1159,7 +1373,7 @@ mod win {
             let Ok(mut st) = cell.try_borrow_mut() else {
                 return;
             };
-            if target == st.popup_hwnd {
+            if target == st.popup_hwnd || st.menu_visible {
                 return;
             }
             if !is_shell_window(target, &mut st.pid_shell_cache) {
@@ -1190,11 +1404,7 @@ mod win {
                 let _ = KillTimer(st.ctrl_hwnd, TIMER_RETRY_PROBE);
             }
             if is_taskbar_context_menu_items(&probe.items) {
-                unsafe {
-                    let _ = KillTimer(st.ctrl_hwnd, TIMER_POST_RCLICK);
-                }
-                st.rclick_ticks = 0;
-                show_or_sync_companion_popup(&mut st, target, probe.union_rect);
+                show_unified_menu(&mut st, target, &probe.items, probe.union_rect);
             }
         });
     }
@@ -1223,25 +1433,12 @@ mod win {
             let Ok(st) = cell.try_borrow() else {
                 return;
             };
-            if st.ctrl_hwnd.is_null() || root == st.popup_hwnd {
+            if st.ctrl_hwnd.is_null() || root == st.popup_hwnd || st.menu_visible {
                 return;
-            }
-            if root == st.target_popup {
-                match event {
-                    EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY | EVENT_SYSTEM_MENUPOPUPEND => {
-                        let _ = PostMessageW(st.ctrl_hwnd, WM_APP_HIDE_POPUP, root as usize, 0);
-                        return;
-                    }
-                    EVENT_OBJECT_LOCATIONCHANGE => {
-                        let _ = PostMessageW(st.ctrl_hwnd, WM_APP_SYNC_POPUP, root as usize, 0);
-                        return;
-                    }
-                    _ => {}
-                }
             }
             if event == EVENT_OBJECT_SHOW
                 || event == EVENT_SYSTEM_MENUPOPUPSTART
-                || (event == EVENT_OBJECT_LOCATIONCHANGE && st.target_popup.is_null())
+                || event == EVENT_OBJECT_LOCATIONCHANGE
             {
                 let cls = get_window_class_name(root);
                 if is_candidate_popup_class(&cls) {
@@ -1256,11 +1453,30 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if ncode >= 0 && wparam == WM_RBUTTONUP as usize && lparam != 0 {
+        if ncode >= 0 && lparam != 0 {
+            let msg = wparam as u32;
             let info = &*(lparam as *const MSLLHOOKSTRUCT);
             HELPER_STATE.with(|cell| {
                 if let Ok(st) = cell.try_borrow() {
-                    if !st.ctrl_hwnd.is_null() {
+                    if st.ctrl_hwnd.is_null() {
+                        return;
+                    }
+                    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) && st.menu_visible {
+                        let mut rc = RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        };
+                        if GetWindowRect(st.popup_hwnd, &mut rc) != 0
+                            && (info.pt.x < rc.left
+                                || info.pt.x >= rc.right
+                                || info.pt.y < rc.top
+                                || info.pt.y >= rc.bottom)
+                        {
+                            let _ = PostMessageW(st.ctrl_hwnd, WM_APP_HIDE_POPUP, 0, 0);
+                        }
+                    } else if msg == WM_RBUTTONUP {
                         let _ = PostMessageW(
                             st.ctrl_hwnd,
                             WM_APP_TASKBAR_RCLICK,
@@ -1289,34 +1505,10 @@ mod win {
                 inspect_candidate_popup(target, false);
                 0
             }
-            WM_APP_SYNC_POPUP => {
-                let target = wparam as HWND;
-                HELPER_STATE.with(|cell| {
-                    let Ok(mut st) = cell.try_borrow_mut() else {
-                        return;
-                    };
-                    if st.target_popup == target {
-                        if IsWindow(target) == 0
-                            || IsWindowVisible(target) == 0
-                            || is_window_cloaked(target)
-                        {
-                            hide_companion_popup(&mut st);
-                        } else if let Some(ref uia) = st.uia {
-                            let probe = probe_popup_menu_items(uia, target);
-                            show_or_sync_companion_popup(&mut st, target, probe.union_rect);
-                        }
-                    }
-                });
-                0
-            }
             WM_APP_HIDE_POPUP => {
-                let target = wparam as HWND;
                 HELPER_STATE.with(|cell| {
-                    let Ok(mut st) = cell.try_borrow_mut() else {
-                        return;
-                    };
-                    if st.target_popup == target || target.is_null() {
-                        hide_companion_popup(&mut st);
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        hide_unified_menu(&mut st);
                     }
                 });
                 0
@@ -1324,11 +1516,13 @@ mod win {
             WM_APP_TASKBAR_RCLICK => {
                 let x = wparam as i32;
                 let y = lparam as i32;
-                if is_point_in_any_taskbar(x, y) {
+                if let Some(tb_rc) = find_taskbar_rect_at_point(x, y) {
                     HELPER_STATE.with(|cell| {
                         if let Ok(mut st) = cell.try_borrow_mut() {
+                            st.rclick_pt = Some((x, y));
+                            st.rclick_taskbar_rc = Some(tb_rc);
                             st.rclick_ticks = 0;
-                            let _ = SetTimer(st.ctrl_hwnd, TIMER_POST_RCLICK, 35, None);
+                            let _ = SetTimer(st.ctrl_hwnd, TIMER_POST_RCLICK, 30, None);
                         }
                     });
                 }
@@ -1336,21 +1530,6 @@ mod win {
             }
             WM_TIMER => {
                 match wparam {
-                    TIMER_WATCHDOG => {
-                        HELPER_STATE.with(|cell| {
-                            let Ok(mut st) = cell.try_borrow_mut() else {
-                                return;
-                            };
-                            let target = st.target_popup;
-                            if target.is_null()
-                                || IsWindow(target) == 0
-                                || IsWindowVisible(target) == 0
-                                || is_window_cloaked(target)
-                            {
-                                hide_companion_popup(&mut st);
-                            }
-                        });
-                    }
                     TIMER_RETRY_PROBE => {
                         let pending = HELPER_STATE.with(|cell| {
                             cell.try_borrow()
@@ -1366,25 +1545,39 @@ mod win {
                             let Ok(mut st) = cell.try_borrow_mut() else {
                                 return (true, Vec::new());
                             };
-                            if !st.target_popup.is_null() || st.rclick_ticks >= 8 {
+                            if st.menu_visible || st.rclick_ticks >= 10 {
                                 st.rclick_ticks = 0;
                                 let _ = KillTimer(st.ctrl_hwnd, TIMER_POST_RCLICK);
                                 return (true, Vec::new());
                             }
                             st.rclick_ticks += 1;
                             let own = st.popup_hwnd;
-                            let cands = enumerate_taskbar_popup_candidates(own, &mut st.pid_shell_cache);
-                            (false, cands)
+                            let mut seen = HashSet::new();
+                            let mut combined = Vec::new();
+                            if let (Some((rx, _ry)), Some(tb_rc)) =
+                                (st.rclick_pt, st.rclick_taskbar_rc)
+                            {
+                                for h in probe_popups_near_rclick(rx, tb_rc, own) {
+                                    if seen.insert(h as usize) {
+                                        combined.push(h);
+                                    }
+                                }
+                            }
+                            for h in enumerate_taskbar_popup_candidates(own, &mut st.pid_shell_cache)
+                            {
+                                if seen.insert(h as usize) {
+                                    combined.push(h);
+                                }
+                            }
+                            (false, combined)
                         });
                         if !done {
                             for cand in candidates {
                                 inspect_candidate_popup(cand, false);
-                                let found = HELPER_STATE.with(|cell| {
-                                    cell.try_borrow()
-                                        .map(|st| !st.target_popup.is_null())
-                                        .unwrap_or(false)
+                                let shown = HELPER_STATE.with(|cell| {
+                                    cell.try_borrow().map(|st| st.menu_visible).unwrap_or(false)
                                 });
-                                if found {
+                                if shown {
                                     break;
                                 }
                             }
@@ -1399,7 +1592,7 @@ mod win {
                     let Ok(mut st) = cell.try_borrow_mut() else {
                         return;
                     };
-                    hide_companion_popup(&mut st);
+                    hide_unified_menu(&mut st);
                     let _ = KillTimer(hwnd, TIMER_POST_RCLICK);
                     if !st.hook_menu.is_null() {
                         let _ = UnhookWinEvent(st.hook_menu);
@@ -1423,9 +1616,29 @@ mod win {
     }
 
     // ------------------------------------------------------------------------
-    // Fluent Companion Popup Window Proc
+    // Unified 3-Item Windows 11 Fluent Menu Window Proc
     // ------------------------------------------------------------------------
-    unsafe fn paint_companion_popup(hwnd: HWND) {
+    unsafe fn create_ui_font(name: &str, height: i32) -> *mut c_void {
+        let wide = to_wide(name);
+        CreateFontW(
+            height,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
+            wide.as_ptr(),
+        )
+    }
+
+    unsafe fn paint_unified_menu(hwnd: HWND) {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
         if hdc.is_null() {
@@ -1441,13 +1654,29 @@ mod win {
         let w = (rc.right - rc.left).max(1);
         let h = (rc.bottom - rc.top).max(1);
 
-        let (light, hovered, pressed, scale) = HELPER_STATE.with(|cell| {
+        let (light, hovered, pressed, scale, label_tm, label_set) = HELPER_STATE.with(|cell| {
             cell.try_borrow()
-                .map(|st| (st.light_theme, st.hovered, st.pressed, st.dpi_scale))
-                .unwrap_or((false, false, false, 1.0))
+                .map(|st| {
+                    (
+                        st.light_theme,
+                        st.hovered_row,
+                        st.pressed_row,
+                        st.dpi_scale,
+                        st.label_taskmgr.clone(),
+                        st.label_settings.clone(),
+                    )
+                })
+                .unwrap_or((
+                    false,
+                    None,
+                    None,
+                    1.0,
+                    "Görev Yöneticisi".to_string(),
+                    "Görev çubuğu ayarları".to_string(),
+                ))
         });
 
-        // Double-buffered GDI drawing
+        // Double-buffered GDI drawing matching Windows 11 Fluent acrylic menu
         let mem_dc = CreateCompatibleDC(hdc);
         let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
         let old_bmp = SelectObject(mem_dc, mem_bmp);
@@ -1455,124 +1684,197 @@ mod win {
         let bg_col = if light {
             rgb(0xF9, 0xF9, 0xF9)
         } else {
-            rgb(0x2C, 0x2C, 0x2C)
+            rgb(0x26, 0x23, 0x26)
         };
         let bg_brush = CreateSolidBrush(bg_col);
         FillRect(mem_dc, &rc, bg_brush);
         DeleteObject(bg_brush);
 
-        if hovered || pressed {
-            let pill_col = if light {
-                if pressed {
-                    rgb(0xE6, 0xE6, 0xE6)
-                } else {
-                    rgb(0xEF, 0xEF, 0xEF)
-                }
-            } else if pressed {
-                rgb(0x32, 0x32, 0x32)
-            } else {
-                rgb(0x38, 0x38, 0x38)
-            };
-            let inset = (4.0 * scale).round() as i32;
-            let rad = (8.0 * scale).round() as i32;
-            let pill_brush = CreateSolidBrush(pill_col);
-            let pill_pen = CreatePen(PS_SOLID, 1, pill_col);
-            let old_brush = SelectObject(mem_dc, pill_brush);
-            let old_pen = SelectObject(mem_dc, pill_pen);
-            RoundRect(
-                mem_dc,
-                inset,
-                inset,
-                w - inset,
-                h - inset,
-                rad,
-                rad,
-            );
-            SelectObject(mem_dc, old_brush);
-            SelectObject(mem_dc, old_pen);
-            DeleteObject(pill_brush);
-            DeleteObject(pill_pen);
+        let (rows, sep_y) = unified_menu_row_rects(w, h, scale);
+        let text_col = if light {
+            rgb(0x1A, 0x1A, 0x1A)
+        } else {
+            rgb(0xFF, 0xFF, 0xFF)
+        };
+
+        let text_font = create_ui_font("Segoe UI Variable Text", -((14.0 * scale).round() as i32));
+        let mut glyph_font = create_ui_font("Segoe Fluent Icons", -((16.0 * scale).round() as i32));
+        if glyph_font.is_null() {
+            glyph_font = create_ui_font("Segoe MDL2 Assets", -((16.0 * scale).round() as i32));
         }
 
-        // Embedded babbs icon (RT_GROUP_ICON #1)
+        SetBkMode(mem_dc, TRANSPARENT as i32);
+        SetTextColor(mem_dc, text_col);
+
         let icon_px = (16.0 * scale).round() as i32;
         let icon_x = (14.0 * scale).round() as i32;
-        let icon_y = (h - icon_px) / 2;
+        let text_left = icon_x + icon_px + (12.0 * scale).round() as i32;
+        let text_right = w - (14.0 * scale).round() as i32;
         let hinst = GetModuleHandleW(std::ptr::null());
-        let hicon = LoadImageW(
-            hinst,
-            1usize as *const u16,
-            IMAGE_ICON,
-            icon_px,
-            icon_px,
-            LR_SHARED,
-        );
-        if !hicon.is_null() {
-            let _ = DrawIconEx(
+
+        for (i, row_rc) in rows.iter().enumerate() {
+            if hovered == Some(i) {
+                let is_pressed = pressed == Some(i);
+                let pill_col = if light {
+                    if is_pressed {
+                        rgb(0xE4, 0xE4, 0xE4)
+                    } else {
+                        rgb(0xEF, 0xEF, 0xEF)
+                    }
+                } else if is_pressed {
+                    rgb(0x31, 0x2E, 0x31)
+                } else {
+                    rgb(0x3A, 0x37, 0x3A)
+                };
+                let rad = (8.0 * scale).round() as i32;
+                let pill_brush = CreateSolidBrush(pill_col);
+                let pill_pen = CreatePen(PS_SOLID, 1, pill_col);
+                let old_brush = SelectObject(mem_dc, pill_brush);
+                let old_pen = SelectObject(mem_dc, pill_pen);
+                RoundRect(
+                    mem_dc,
+                    row_rc.left,
+                    row_rc.top,
+                    row_rc.right,
+                    row_rc.bottom,
+                    rad,
+                    rad,
+                );
+                SelectObject(mem_dc, old_brush);
+                SelectObject(mem_dc, old_pen);
+                DeleteObject(pill_brush);
+                DeleteObject(pill_pen);
+            }
+
+            match i {
+                0 => {
+                    // Task Manager glyph (\uE9D9)
+                    let old_f = if !glyph_font.is_null() {
+                        SelectObject(mem_dc, glyph_font)
+                    } else {
+                        std::ptr::null_mut()
+                    };
+                    let mut grc = RECT {
+                        left: icon_x,
+                        top: row_rc.top,
+                        right: icon_x + icon_px,
+                        bottom: row_rc.bottom,
+                    };
+                    let glyph = to_wide("\u{E9D9}");
+                    DrawTextW(
+                        mem_dc,
+                        glyph.as_ptr(),
+                        -1,
+                        &mut grc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    if !old_f.is_null() {
+                        SelectObject(mem_dc, old_f);
+                    }
+                }
+                1 => {
+                    // Embedded babbs icon (LR_SHARED — must NOT call DestroyIcon)
+                    let hicon = LoadImageW(
+                        hinst,
+                        1usize as *const u16,
+                        IMAGE_ICON,
+                        icon_px,
+                        icon_px,
+                        LR_SHARED,
+                    );
+                    if !hicon.is_null() {
+                        let icon_y = row_rc.top + (row_rc.height() - icon_px) / 2;
+                        let _ = DrawIconEx(
+                            mem_dc,
+                            icon_x,
+                            icon_y,
+                            hicon,
+                            icon_px,
+                            icon_px,
+                            0,
+                            std::ptr::null_mut(),
+                            DI_NORMAL,
+                        );
+                    }
+                }
+                2 => {
+                    // Taskbar settings gear glyph (\uE713)
+                    let old_f = if !glyph_font.is_null() {
+                        SelectObject(mem_dc, glyph_font)
+                    } else {
+                        std::ptr::null_mut()
+                    };
+                    let mut grc = RECT {
+                        left: icon_x,
+                        top: row_rc.top,
+                        right: icon_x + icon_px,
+                        bottom: row_rc.bottom,
+                    };
+                    let glyph = to_wide("\u{E713}");
+                    DrawTextW(
+                        mem_dc,
+                        glyph.as_ptr(),
+                        -1,
+                        &mut grc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    if !old_f.is_null() {
+                        SelectObject(mem_dc, old_f);
+                    }
+                }
+                _ => {}
+            }
+
+            let old_f = if !text_font.is_null() {
+                SelectObject(mem_dc, text_font)
+            } else {
+                std::ptr::null_mut()
+            };
+            let label = match i {
+                0 => label_tm.as_str(),
+                1 => "babbs",
+                _ => label_set.as_str(),
+            };
+            let label_w = to_wide(label);
+            let mut trc = RECT {
+                left: text_left,
+                top: row_rc.top,
+                right: text_right,
+                bottom: row_rc.bottom,
+            };
+            DrawTextW(
                 mem_dc,
-                icon_x,
-                icon_y,
-                hicon,
-                icon_px,
-                icon_px,
-                0,
-                std::ptr::null_mut(),
-                DI_NORMAL,
+                label_w.as_ptr(),
+                -1,
+                &mut trc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
+            if !old_f.is_null() {
+                SelectObject(mem_dc, old_f);
+            }
         }
 
-        // Text "babbs"
-        let font_h = -((14.0 * scale).round() as i32);
-        let font_name = to_wide("Segoe UI Variable Text");
-        let hfont = CreateFontW(
-            font_h,
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
-            (DEFAULT_PITCH | FF_DONTCARE) as u32,
-            font_name.as_ptr(),
-        );
-        let old_font = if !hfont.is_null() {
-            SelectObject(mem_dc, hfont)
+        // Subtle 1px divider between babbs and Taskbar settings
+        let sep_col = if light {
+            rgb(0xE4, 0xE4, 0xE4)
         } else {
-            std::ptr::null_mut()
+            rgb(0x3F, 0x3B, 0x3F)
         };
-        SetBkMode(mem_dc, TRANSPARENT as i32);
-        SetTextColor(
-            mem_dc,
-            if light {
-                rgb(0x1A, 0x1A, 0x1A)
-            } else {
-                rgb(0xFF, 0xFF, 0xFF)
-            },
-        );
-        let mut text_rc = RECT {
-            left: icon_x + icon_px + (12.0 * scale).round() as i32,
-            top: 0,
-            right: w - (12.0 * scale).round() as i32,
-            bottom: h,
+        let sep_rc = RECT {
+            left: rows[0].left,
+            top: sep_y,
+            right: rows[0].right,
+            bottom: sep_y + 1,
         };
-        let label = to_wide("babbs");
-        windows_sys::Win32::Graphics::Gdi::DrawTextW(
-            mem_dc,
-            label.as_ptr(),
-            -1,
-            &mut text_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        if !old_font.is_null() {
-            SelectObject(mem_dc, old_font);
+        let sep_brush = CreateSolidBrush(sep_col);
+        FillRect(mem_dc, &sep_rc, sep_brush);
+        DeleteObject(sep_brush);
+
+        if !text_font.is_null() {
+            DeleteObject(text_font);
         }
-        if !hfont.is_null() {
-            DeleteObject(hfont);
+        if !glyph_font.is_null() {
+            DeleteObject(glyph_font);
         }
 
         let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -1582,6 +1884,25 @@ mod win {
         let _ = EndPaint(hwnd, &ps);
     }
 
+    unsafe fn hit_test_row(hwnd: HWND, lparam: LPARAM) -> Option<usize> {
+        let x = (lparam & 0xFFFF) as i16 as i32;
+        let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(hwnd, &mut rc) == 0 {
+            return None;
+        }
+        let scale = HELPER_STATE.with(|cell| {
+            cell.try_borrow().map(|st| st.dpi_scale).unwrap_or(1.0)
+        });
+        let (rows, _) = unified_menu_row_rects(rc.right - rc.left, rc.bottom - rc.top, scale);
+        rows.iter().position(|r| r.contains(x, y))
+    }
+
     unsafe extern "system" fn popup_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -1589,19 +1910,19 @@ mod win {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
-            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => 1,
             WM_PAINT => {
-                paint_companion_popup(hwnd);
+                paint_unified_menu(hwnd);
                 0
             }
             WM_MOUSEMOVE => {
+                let hit = hit_test_row(hwnd, lparam);
                 let mut need_invalidate = false;
                 let mut need_track = false;
                 HELPER_STATE.with(|cell| {
                     if let Ok(mut st) = cell.try_borrow_mut() {
-                        if !st.hovered {
-                            st.hovered = true;
+                        if st.hovered_row != hit {
+                            st.hovered_row = hit;
                             need_invalidate = true;
                         }
                         if !st.tracking_mouse {
@@ -1620,54 +1941,98 @@ mod win {
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if need_invalidate {
-                    let _ = windows_sys::Win32::Graphics::Gdi::InvalidateRect(
-                        hwnd,
-                        std::ptr::null(),
-                        0,
-                    );
+                    let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
                 0
             }
             WM_MOUSELEAVE => {
                 HELPER_STATE.with(|cell| {
                     if let Ok(mut st) = cell.try_borrow_mut() {
-                        st.hovered = false;
-                        st.pressed = false;
+                        st.hovered_row = None;
+                        st.pressed_row = None;
                         st.tracking_mouse = false;
                     }
                 });
-                let _ =
-                    windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
                 0
             }
             WM_LBUTTONDOWN => {
+                let hit = hit_test_row(hwnd, lparam);
                 HELPER_STATE.with(|cell| {
                     if let Ok(mut st) = cell.try_borrow_mut() {
-                        st.pressed = true;
+                        st.hovered_row = hit;
+                        st.pressed_row = hit;
                     }
                 });
-                let _ =
-                    windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
                 0
             }
             WM_LBUTTONUP => {
-                let target = HELPER_STATE.with(|cell| {
-                    if let Ok(mut st) = cell.try_borrow_mut() {
-                        let t = st.target_popup;
-                        hide_companion_popup(&mut st);
-                        t
-                    } else {
-                        std::ptr::null_mut()
-                    }
-                });
-                if !target.is_null() && IsWindow(target) != 0 {
-                    let _ = PostMessageW(target, WM_KEYDOWN, VK_ESCAPE as usize, 0);
-                    let _ = PostMessageW(target, WM_CLOSE, 0, 0);
+                if let Some(row) = hit_test_row(hwnd, lparam) {
+                    activate_menu_row(row);
+                } else {
+                    HELPER_STATE.with(|cell| {
+                        if let Ok(mut st) = cell.try_borrow_mut() {
+                            st.pressed_row = None;
+                        }
+                    });
+                    let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
-                if !signal_existing_babbs_to_show() {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = Command::new(exe).spawn();
+                0
+            }
+            WM_ACTIVATE => {
+                if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
+                    HELPER_STATE.with(|cell| {
+                        if let Ok(mut st) = cell.try_borrow_mut() {
+                            if st.menu_visible {
+                                hide_unified_menu(&mut st);
+                            }
+                        }
+                    });
+                }
+                0
+            }
+            WM_KEYDOWN => {
+                match wparam as u16 {
+                    VK_ESCAPE => {
+                        HELPER_STATE.with(|cell| {
+                            if let Ok(mut st) = cell.try_borrow_mut() {
+                                hide_unified_menu(&mut st);
+                            }
+                        });
                     }
+                    VK_DOWN => {
+                        HELPER_STATE.with(|cell| {
+                            if let Ok(mut st) = cell.try_borrow_mut() {
+                                st.hovered_row = Some(match st.hovered_row {
+                                    Some(i) => (i + 1) % 3,
+                                    None => 0,
+                                });
+                            }
+                        });
+                        let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    VK_UP => {
+                        HELPER_STATE.with(|cell| {
+                            if let Ok(mut st) = cell.try_borrow_mut() {
+                                st.hovered_row = Some(match st.hovered_row {
+                                    Some(0) | None => 2,
+                                    Some(i) => i - 1,
+                                });
+                            }
+                        });
+                        let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    VK_RETURN => {
+                        let row = HELPER_STATE.with(|cell| {
+                            cell.try_borrow()
+                                .ok()
+                                .and_then(|st| st.hovered_row)
+                                .unwrap_or(1)
+                        });
+                        activate_menu_row(row);
+                    }
+                    _ => {}
                 }
                 0
             }
@@ -1720,7 +2085,7 @@ mod win {
                 cbWndExtra: 0,
                 hInstance: hinst,
                 hIcon: std::ptr::null_mut(),
-                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_HAND),
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 hbrBackground: std::ptr::null_mut(),
                 lpszMenuName: std::ptr::null(),
                 lpszClassName: pop_cls.as_ptr(),
@@ -1742,14 +2107,14 @@ mod win {
                 std::ptr::null(),
             );
             let popup_hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 pop_cls.as_ptr(),
                 to_wide("babbs Menu").as_ptr(),
                 WS_POPUP,
                 0,
                 0,
-                200,
-                40,
+                224,
+                129,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 hinst,
@@ -1764,7 +2129,7 @@ mod win {
 
             let hook_menu = SetWinEventHook(
                 EVENT_SYSTEM_MENUPOPUPSTART,
-                EVENT_SYSTEM_MENUPOPUPEND,
+                EVENT_SYSTEM_MENUPOPUPSTART,
                 std::ptr::null_mut(),
                 Some(win_event_proc),
                 0,
@@ -1772,7 +2137,7 @@ mod win {
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
             let hook_obj = SetWinEventHook(
-                EVENT_OBJECT_DESTROY,
+                EVENT_OBJECT_SHOW,
                 EVENT_OBJECT_LOCATIONCHANGE,
                 std::ptr::null_mut(),
                 Some(win_event_proc),
@@ -1861,12 +2226,14 @@ mod tests {
         // Reject empty
         assert!(!is_taskbar_context_menu_items(&[]));
         // Single-item Windows 11 24H2/26H2 taskbar menu (Turkish uppercase dotted I & normal)
-        assert!(is_taskbar_context_menu_items(&[
-            ("GÖREV YÖNETİCİSİ".into(), "".into()),
-        ]));
-        assert!(is_taskbar_context_menu_items(&[
-            ("Görev Yöneticisi".into(), "".into()),
-        ]));
+        assert!(is_taskbar_context_menu_items(&[(
+            "GÖREV YÖNETİCİSİ".into(),
+            "".into()
+        )]));
+        assert!(is_taskbar_context_menu_items(&[(
+            "Görev Yöneticisi".into(),
+            "".into()
+        )]));
         // Reject WinX even if only Task Manager + Device Manager present
         assert!(!is_taskbar_context_menu_items(&[
             ("Device Manager".into(), "".into()),
@@ -1877,7 +2244,9 @@ mod tests {
     #[test]
     fn identifies_candidate_popup_classes() {
         assert!(is_candidate_popup_class("Xaml_WindowedPopupClass"));
-        assert!(is_candidate_popup_class("Microsoft.UI.Content.PopupWindowSiteBridge"));
+        assert!(is_candidate_popup_class(
+            "Microsoft.UI.Content.PopupWindowSiteBridge"
+        ));
         assert!(is_candidate_popup_class("PopupHost"));
         assert!(is_candidate_popup_class("#32768"));
         assert!(!is_candidate_popup_class("Shell_TrayWnd"));
@@ -1887,48 +2256,63 @@ mod tests {
     }
 
     #[test]
-    fn computes_companion_rect_positions_and_clamps() {
+    fn extracts_localized_labels_with_fallbacks() {
+        let (tm, st) = extract_localized_menu_labels(&[
+            ("Task Manager".into(), "".into()),
+            ("Taskbar settings".into(), "".into()),
+        ]);
+        assert_eq!(tm, "Task Manager");
+        assert_eq!(st, "Taskbar settings");
+
+        let (tm_en, st_en) = extract_localized_menu_labels(&[("Task Manager".into(), "".into())]);
+        assert_eq!(tm_en, "Task Manager");
+        assert_eq!(st_en, "Taskbar settings");
+
+        let (tm_tr, st_tr) = extract_localized_menu_labels(&[]);
+        assert_eq!(tm_tr, "Görev Yöneticisi");
+        assert_eq!(st_tr, "Görev çubuğu ayarları");
+    }
+
+    #[test]
+    fn computes_unified_menu_rect_and_rows() {
         let mon = MenuRect {
             left: 0,
             top: 0,
             right: 1920,
             bottom: 1080,
         };
-        // Normal bottom taskbar: place directly above native menu
-        let menu_bottom = MenuRect {
-            left: 800,
+        let native_bottom = MenuRect {
+            left: 1650,
             top: 940,
-            right: 1010,
+            right: 1860,
             bottom: 1028,
         };
-        let r = compute_companion_popup_rect(menu_bottom, mon, 1.0);
-        assert_eq!(r.left, 800);
-        assert_eq!(r.width(), 210);
-        assert_eq!(r.height(), 40);
-        assert_eq!(r.bottom, 936);
-        assert_eq!(r.top, 896);
+        let r = compute_unified_menu_rect(native_bottom, mon, 1.0);
+        assert_eq!(r.left, 1650);
+        assert_eq!(r.width(), 224);
+        assert_eq!(r.height(), 129); // 6*2 + 36*3 + 9
+        assert_eq!(r.bottom, 1028);
+        assert_eq!(r.top, 899);
 
-        // Top taskbar: no room above, place directly below native menu
-        let menu_top = MenuRect {
+        // Top taskbar: anchors to top edge
+        let native_top = MenuRect {
             left: 500,
             top: 12,
-            right: 700,
-            bottom: 96,
+            right: 740,
+            bottom: 100,
         };
-        let r_top = compute_companion_popup_rect(menu_top, mon, 1.0);
-        assert_eq!(r_top.top, 100);
-        assert_eq!(r_top.bottom, 140);
+        let rt = compute_unified_menu_rect(native_top, mon, 1.0);
+        assert_eq!(rt.top, 12);
+        assert_eq!(rt.width(), 240);
 
-        // Right-edge clamp & minimum width at 1.5x DPI
-        let menu_right = MenuRect {
-            left: 1850,
-            top: 900,
-            right: 1915,
-            bottom: 980,
-        };
-        let r_edge = compute_companion_popup_rect(menu_right, mon, 1.5);
-        assert_eq!(r_edge.width(), 270);
-        assert_eq!(r_edge.height(), 60);
-        assert_eq!(r_edge.right, 1916);
+        // Row rects & divider Y
+        let (rows, sep_y) = unified_menu_row_rects(r.width(), r.height(), 1.0);
+        assert_eq!(rows[0].top, 6);
+        assert_eq!(rows[0].bottom, 42);
+        assert_eq!(rows[1].top, 42);
+        assert_eq!(rows[1].bottom, 78);
+        assert!(sep_y >= rows[1].bottom && sep_y < rows[2].top);
+        assert_eq!(rows[2].top, 87);
+        assert_eq!(rows[2].bottom, 123);
     }
 }
