@@ -56,6 +56,7 @@ pub struct AppSettings {
     pub desktop_pinned: bool,
     pub hotkey_summary: String,
     pub hotkey_ghost: String,
+    pub taskbar_context_menu: bool,
 }
 
 impl Default for AppSettings {
@@ -112,6 +113,7 @@ impl Default for AppSettings {
             desktop_pinned: false,
             hotkey_summary: "Ctrl+Enter".to_string(),
             hotkey_ghost: "Shift+Enter".to_string(),
+            taskbar_context_menu: true,
         }
     }
 }
@@ -330,5 +332,6 @@ mod tests {
         assert_eq!(back.temp_unit, "C");
         assert_eq!(back.speed_unit, "MB/s");
         assert_eq!(back.mem_unit, "GB");
+        assert!(back.taskbar_context_menu);
     }
 }

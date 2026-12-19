@@ -281,6 +281,120 @@ pub fn set_autostart_for_exe(exe: &Path, enabled: bool) -> Result<(), String> {
     }
 }
 
+pub fn is_taskbar_menu_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let task_ok = Command::new("schtasks")
+            .args(["/Query", "/TN", "babbsTaskbarMenu"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if task_ok {
+            return true;
+        }
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
+            let v: Result<String, _> = key.get_value("babbsTaskbarMenu");
+            return v.is_ok();
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn set_taskbar_menu_enabled(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    set_taskbar_menu_for_exe(&exe, enabled)
+}
+
+pub fn set_taskbar_menu_for_exe(exe: &Path, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+        use winreg::RegKey;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if enabled {
+            if is_process_elevated() {
+                let tr = format!("\"{}\" --taskbar-menu-helper", exe.display());
+                let status = Command::new("schtasks")
+                    .args([
+                        "/Create",
+                        "/F",
+                        "/TN",
+                        "babbsTaskbarMenu",
+                        "/SC",
+                        "ONLOGON",
+                        "/RL",
+                        "HIGHEST",
+                        "/TR",
+                        &tr,
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if !status.success() {
+                    if let Ok(key) = hkcu.open_subkey_with_flags(
+                        r"Software\Microsoft\Windows\CurrentVersion\Run",
+                        KEY_WRITE,
+                    ) {
+                        let _ = key.set_value("babbsTaskbarMenu", &tr);
+                    }
+                } else if let Ok(key) = hkcu.open_subkey_with_flags(
+                    r"Software\Microsoft\Windows\CurrentVersion\Run",
+                    KEY_WRITE,
+                ) {
+                    let _ = key.delete_value("babbsTaskbarMenu");
+                }
+            } else {
+                let tr = format!("\"{}\" --taskbar-menu-helper", exe.display());
+                let key = hkcu
+                    .open_subkey_with_flags(
+                        r"Software\Microsoft\Windows\CurrentVersion\Run",
+                        KEY_WRITE,
+                    )
+                    .map_err(|e| e.to_string())?;
+                key.set_value("babbsTaskbarMenu", &tr)
+                    .map_err(|e| e.to_string())?;
+            }
+
+            crate::taskbar_menu::stop_taskbar_menu_helper();
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            crate::taskbar_menu::start_taskbar_menu_helper_for_exe(exe);
+        } else {
+            crate::taskbar_menu::stop_taskbar_menu_helper();
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/F", "/TN", "babbsTaskbarMenu"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if let Ok(key) = hkcu.open_subkey_with_flags(
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                KEY_WRITE,
+            ) {
+                let _ = key.delete_value("babbsTaskbarMenu");
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe, enabled);
+        Ok(())
+    }
+}
+
 /// Checks whether a running executable path belongs to a legacy system-installed `PulseGlass` folder
 /// (never touches portable copies in Downloads/Desktop).
 pub fn is_legacy_pulseglass_install_path(exe: &Path) -> bool {
@@ -573,6 +687,9 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
         SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
     }
 
+    // Register & launch taskbar right-click companion menu helper (alongside Task Manager)
+    let _ = set_taskbar_menu_for_exe(&target_exe, true);
+
     Ok(if en {
         format!(
             "Installed to {} and registered in Windows Installed Apps & Start Menu.",
@@ -611,6 +728,7 @@ fn uninstall_windows(en: bool) -> Result<String, String> {
     }
 
     let _ = set_autostart(false);
+    let _ = set_taskbar_menu_enabled(false);
 
     // Remove Start Menu & Desktop shortcuts (both babbs & legacy PulseGlass)
     let candidates = [

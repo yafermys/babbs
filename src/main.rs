@@ -4,6 +4,7 @@ mod hotkeys;
 mod installer;
 mod models;
 mod settings;
+mod taskbar_menu;
 mod telemetry;
 mod ui;
 mod updater;
@@ -62,6 +63,15 @@ fn show_windows_message(title: &str, msg: &str) {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
+    // Lightweight pure-Win32 taskbar right-click menu helper (no eframe/OpenGL/telemetry)
+    if args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--taskbar-menu-helper"))
+    {
+        taskbar_menu::run_taskbar_menu_helper();
+        return Ok(());
+    }
+
     // CLI install / uninstall support (also invoked by Windows Installed Apps -> Uninstall)
     if args.iter().any(|a| a.eq_ignore_ascii_case("--install")) {
         let res = installer::install_current_to_system(true, false);
@@ -111,6 +121,9 @@ fn main() -> eframe::Result<()> {
         match acquire_single_instance_mutex() {
             Some(h) => h,
             None => {
+                if taskbar_menu::signal_existing_babbs_to_show() {
+                    return Ok(());
+                }
                 show_windows_message(
                     "babbs",
                     "babbs zaten çalışıyor! (Ayarlı kısayol ile Özet Modunu açıp kapatabilirsiniz.)",

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod installer;
+mod taskbar_menu;
 
 use egui::{Color32, RichText, Rounding, Stroke};
 use std::fs;
@@ -93,6 +94,7 @@ struct SetupApp {
     en: bool,
     desktop_shortcut: bool,
     autostart: bool,
+    taskbar_menu: bool,
     launch_after: bool,
     status: String,
     done: bool,
@@ -107,6 +109,7 @@ impl SetupApp {
             en: false,
             desktop_shortcut: true,
             autostart: false,
+            taskbar_menu: true,
             launch_after: true,
             status: String::new(),
             done: false,
@@ -184,6 +187,14 @@ impl eframe::App for SetupApp {
                             if self.en { "Launch automatically at startup" } else { "Sistem açılışında otomatik başlat" },
                         );
                         ui.checkbox(
+                            &mut self.taskbar_menu,
+                            if self.en {
+                                "Add to Taskbar right-click menu (alongside Task Manager)"
+                            } else {
+                                "Görev çubuğu sağ tık menüsüne ekle (Görev Yöneticisi ile birlikte)"
+                            },
+                        );
+                        ui.checkbox(
                             &mut self.launch_after,
                             if self.en { "Launch babbs after installation" } else { "Kurulumdan sonra babbs'ı başlat" },
                         );
@@ -213,6 +224,15 @@ impl eframe::App for SetupApp {
                             Ok(msg) => {
                                 if self.autostart {
                                     let _ = installer::set_autostart(true);
+                                }
+                                #[cfg(windows)]
+                                {
+                                    let pf = PathBuf::from(r"C:\Program Files\babbs\babbs.exe");
+                                    let local = dirs::data_local_dir()
+                                        .unwrap_or_default()
+                                        .join(r"Programs\babbs\babbs.exe");
+                                    let target = if pf.exists() { pf } else { local };
+                                    let _ = installer::set_taskbar_menu_for_exe(&target, self.taskbar_menu);
                                 }
                                 self.status = msg;
                                 self.done = true;

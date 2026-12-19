@@ -1,3 +1,4 @@
+pub mod app_icons;
 pub mod gauges;
 pub mod i18n;
 pub mod media_theme;
@@ -7,7 +8,8 @@ use crate::hotkeys::{
 };
 use crate::installer::{
     install_current_to_system, install_pawnio_driver, is_autostart_enabled, is_system_installed,
-    open_file_location, open_url_non_elevated, set_autostart, uninstall_from_system, APP_VERSION,
+    is_taskbar_menu_enabled, open_file_location, open_url_non_elevated, set_autostart,
+    set_taskbar_menu_enabled, uninstall_from_system, APP_VERSION,
 };
 use crate::models::{HardwareSnapshot, UpdateCheckResult};
 use crate::settings::{
@@ -170,6 +172,9 @@ pub struct PulseGlassApp {
     proc_sort: ProcSort,
     proc_sort_asc: bool,
     proc_group: bool,
+    proc_icons: app_icons::ProcessIconCache,
+    #[cfg(windows)]
+    activate_event: Option<isize>,
 
     // Updates state
     update_result: Arc<RwLock<Option<UpdateCheckResult>>>,
@@ -701,9 +706,27 @@ impl PulseGlassApp {
             Some("hardware") => (ViewMode::DetailedWidget, DetailTab::Hardware),
             Some("themes") => (ViewMode::DetailedWidget, DetailTab::Themes),
             Some("settings") => (ViewMode::DetailedWidget, DetailTab::Settings),
+            Some("processes") => (ViewMode::DetailedWidget, DetailTab::Processes),
             Some("updates") => (ViewMode::DetailedWidget, DetailTab::Updates),
             Some("window") => (ViewMode::FullWindow, DetailTab::Overview),
             _ => (default_mode, DetailTab::Overview),
+        };
+
+        let proc_icons = app_icons::ProcessIconCache::new(cc.egui_ctx.clone());
+        #[cfg(windows)]
+        let activate_event = if screenshot_out.is_none() {
+            if settings.taskbar_context_menu
+                && !crate::taskbar_menu::is_taskbar_menu_helper_running()
+            {
+                if is_system_installed() && !is_taskbar_menu_enabled() {
+                    let _ = set_taskbar_menu_enabled(true);
+                } else if let Ok(exe) = std::env::current_exe() {
+                    crate::taskbar_menu::start_taskbar_menu_helper_for_exe(&exe);
+                }
+            }
+            crate::taskbar_menu::create_activate_event()
+        } else {
+            None
         };
 
         let saved_copy = settings.clone();
@@ -742,6 +765,9 @@ impl PulseGlassApp {
             proc_sort: ProcSort::Cpu,
             proc_sort_asc: false,
             proc_group: true,
+            proc_icons,
+            #[cfg(windows)]
+            activate_event,
             update_result: Arc::new(RwLock::new(None)),
             checking_updates: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             installing_update: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1473,11 +1499,34 @@ impl eframe::App for PulseGlassApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.telemetry.stop.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        if let Some(h) = self.activate_event.take() {
+            crate::taskbar_menu::close_activate_event(h);
+        }
         save_settings(&self.settings);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_count = self.frame_count.saturating_add(1);
+
+        #[cfg(windows)]
+        if let Some(ev) = self.activate_event {
+            if crate::taskbar_menu::poll_activate_event(ev) {
+                self.ghost_mode = false;
+                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                self.raise_pending_frames = 4;
+                let want_top = match self.mode {
+                    ViewMode::SummaryOsd => true,
+                    ViewMode::FullWindow => self.window_topmost,
+                    ViewMode::CompactWidget | ViewMode::DetailedWidget => {
+                        self.settings.topmost && !self.settings.desktop_pinned
+                    }
+                };
+                apply_win32_z_order("babbs", want_top, false, true);
+                ctx.request_repaint();
+            }
+        }
 
         // Handle --screenshot-test <path> [--screenshot-mode <name>] for automated visual verification
         if let Some(ref out_path) = self.screenshot_out.clone() {
@@ -1498,9 +1547,19 @@ impl eframe::App for PulseGlassApp {
                 .read()
                 .map(|r| r.is_some())
                 .unwrap_or(false);
+            let procs_ready = self
+                .telemetry
+                .snapshot
+                .read()
+                .map(|s| !s.processes.is_empty())
+                .unwrap_or(false);
             let data_ready = match self.screenshot_mode.as_deref() {
                 Some("updates") => updates_ready || self.last_update_check.elapsed() > Duration::from_secs(7),
                 Some("settings") | Some("themes") => self.frame_count >= 6,
+                Some("processes") => {
+                    (procs_ready && self.proc_icons.loaded_count() >= 5 && self.frame_count >= 20)
+                        || self.last_update_check.elapsed() > Duration::from_secs(6)
+                }
                 _ => (snap_ready && self.frame_count >= 10) || self.last_update_check.elapsed() > Duration::from_secs(5),
             };
             if !self.screenshot_requested && data_ready {
@@ -3678,6 +3737,8 @@ impl PulseGlassApp {
         primary: Color32,
         secondary: Color32,
     ) {
+        self.proc_icons.poll_ready(ui.ctx());
+
         ui.horizontal_wrapped(|ui| {
             ui.label(tr.t("Ara:", "Search:"));
             ui.add(egui::TextEdit::singleline(&mut self.proc_search).desired_width(145.0));
@@ -3760,70 +3821,94 @@ impl PulseGlassApp {
             .inner_margin(egui::Margin::symmetric(8.0, 5.0))
             .show(ui, |ui| {
                 ui.set_width(inner_w);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if ui
-                        .add_sized(
-                            [col_name, 16.0],
-                            egui::Label::new(
-                                RichText::new(format!("{}{}", tr.t("Uygulama", "Process"), arrow(ProcSort::Name)))
-                                    .strong()
-                                    .size(11.0)
-                                    .color(secondary),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::click()),
+                let row_h = 16.0;
+                let (row_box, _) =
+                    ui.allocate_exact_size(egui::vec2(inner_w, row_h), egui::Sense::hover());
+                let r_name = egui::Rect::from_min_size(row_box.min, egui::vec2(col_name, row_h));
+                let r_cpu = egui::Rect::from_min_size(
+                    egui::pos2(r_name.max.x + 6.0, row_box.min.y),
+                    egui::vec2(col_cpu, row_h),
+                );
+                let r_ram = egui::Rect::from_min_size(
+                    egui::pos2(r_cpu.max.x + 6.0, row_box.min.y),
+                    egui::vec2(col_ram, row_h),
+                );
+                let r_disk = egui::Rect::from_min_size(
+                    egui::pos2(r_ram.max.x + 6.0, row_box.min.y),
+                    egui::vec2(col_disk, row_h),
+                );
+
+                let mut name_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(r_name)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                name_ui.set_clip_rect(r_name.intersect(ui.clip_rect()));
+                if name_ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}{}",
+                                tr.t("Uygulama", "Process"),
+                                arrow(ProcSort::Name)
+                            ))
+                            .strong()
+                            .size(11.0)
+                            .color(secondary),
                         )
-                        .clicked()
-                    {
-                        clicked_col = Some(ProcSort::Name);
-                    }
-                    if ui
-                        .add_sized(
-                            [col_cpu, 16.0],
-                            egui::Label::new(
-                                RichText::new(format!("CPU{}", arrow(ProcSort::Cpu)))
-                                    .strong()
-                                    .size(11.0)
-                                    .color(secondary),
-                            )
-                            .sense(egui::Sense::click()),
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    clicked_col = Some(ProcSort::Name);
+                }
+
+                if ui
+                    .put(
+                        r_cpu,
+                        egui::Label::new(
+                            RichText::new(format!("CPU{}", arrow(ProcSort::Cpu)))
+                                .strong()
+                                .size(11.0)
+                                .color(secondary),
                         )
-                        .clicked()
-                    {
-                        clicked_col = Some(ProcSort::Cpu);
-                    }
-                    if ui
-                        .add_sized(
-                            [col_ram, 16.0],
-                            egui::Label::new(
-                                RichText::new(format!("RAM{}", arrow(ProcSort::Ram)))
-                                    .strong()
-                                    .size(11.0)
-                                    .color(secondary),
-                            )
-                            .sense(egui::Sense::click()),
+                        .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    clicked_col = Some(ProcSort::Cpu);
+                }
+                if ui
+                    .put(
+                        r_ram,
+                        egui::Label::new(
+                            RichText::new(format!("RAM{}", arrow(ProcSort::Ram)))
+                                .strong()
+                                .size(11.0)
+                                .color(secondary),
                         )
-                        .clicked()
-                    {
-                        clicked_col = Some(ProcSort::Ram);
-                    }
-                    if ui
-                        .add_sized(
-                            [col_disk, 16.0],
-                            egui::Label::new(
-                                RichText::new(format!("Disk{}", arrow(ProcSort::Disk)))
-                                    .strong()
-                                    .size(11.0)
-                                    .color(secondary),
-                            )
-                            .sense(egui::Sense::click()),
+                        .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    clicked_col = Some(ProcSort::Ram);
+                }
+                if ui
+                    .put(
+                        r_disk,
+                        egui::Label::new(
+                            RichText::new(format!("Disk{}", arrow(ProcSort::Disk)))
+                                .strong()
+                                .size(11.0)
+                                .color(secondary),
                         )
-                        .clicked()
-                    {
-                        clicked_col = Some(ProcSort::Disk);
-                    }
-                });
+                        .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    clicked_col = Some(ProcSort::Disk);
+                }
             });
         if let Some(c) = clicked_col {
             if self.proc_sort == c {
@@ -3837,6 +3922,10 @@ impl PulseGlassApp {
         ui.add_space(2.0);
 
         for (idx, p) in list.into_iter().take(90).enumerate() {
+            let icon_id = self
+                .proc_icons
+                .get_or_request(&p.exe_path)
+                .map(|tex| tex.id());
             let name = if p.instance_count > 1 {
                 format!("{} ({})", p.name, p.instance_count)
             } else {
@@ -3854,30 +3943,70 @@ impl PulseGlassApp {
                 .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.add_sized(
-                            [col_name, 16.0],
-                            egui::Label::new(RichText::new(&name).size(11.0).color(Color32::from_rgb(240, 232, 230)))
-                                .truncate(),
+                    let row_h = 18.0;
+                    let (row_box, _) =
+                        ui.allocate_exact_size(egui::vec2(inner_w, row_h), egui::Sense::hover());
+                    let r_name =
+                        egui::Rect::from_min_size(row_box.min, egui::vec2(col_name, row_h));
+                    let r_cpu = egui::Rect::from_min_size(
+                        egui::pos2(r_name.max.x + 6.0, row_box.min.y),
+                        egui::vec2(col_cpu, row_h),
+                    );
+                    let r_ram = egui::Rect::from_min_size(
+                        egui::pos2(r_cpu.max.x + 6.0, row_box.min.y),
+                        egui::vec2(col_ram, row_h),
+                    );
+                    let r_disk = egui::Rect::from_min_size(
+                        egui::pos2(r_ram.max.x + 6.0, row_box.min.y),
+                        egui::vec2(col_disk, row_h),
+                    );
+
+                    let mut name_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(r_name)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    name_ui.set_clip_rect(r_name.intersect(ui.clip_rect()));
+                    name_ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(tex_id) = icon_id {
+                        name_ui.add(
+                            egui::Image::new((tex_id, egui::vec2(16.0, 16.0)))
+                                .rounding(Rounding::same(3.0)),
                         );
-                        ui.add_sized(
-                            [col_cpu, 16.0],
-                            egui::Label::new(RichText::new(format!("{:.1}%", p.cpu_percent)).size(11.0)),
+                    } else {
+                        app_icons::paint_fallback_app_icon(
+                            &mut name_ui,
+                            16.0,
+                            Color32::from_rgb(155, 168, 185),
                         );
-                        ui.add_sized(
-                            [col_ram, 16.0],
-                            egui::Label::new(
-                                RichText::new(format_ram_mb(p.ram_mb, &self.settings.mem_unit)).size(11.0),
-                            ),
-                        );
-                        ui.add_sized(
-                            [col_disk, 16.0],
-                            egui::Label::new(
-                                RichText::new(format_speed(p.disk_mbps, &self.settings.speed_unit)).size(11.0),
-                            ),
-                        );
-                    });
+                    }
+                    name_ui.add(
+                        egui::Label::new(
+                            RichText::new(&name)
+                                .size(11.0)
+                                .color(Color32::from_rgb(240, 232, 230)),
+                        )
+                        .truncate(),
+                    );
+
+                    ui.put(
+                        r_cpu,
+                        egui::Label::new(RichText::new(format!("{:.1}%", p.cpu_percent)).size(11.0)),
+                    );
+                    ui.put(
+                        r_ram,
+                        egui::Label::new(
+                            RichText::new(format_ram_mb(p.ram_mb, &self.settings.mem_unit))
+                                .size(11.0),
+                        ),
+                    );
+                    ui.put(
+                        r_disk,
+                        egui::Label::new(
+                            RichText::new(format_speed(p.disk_mbps, &self.settings.speed_unit))
+                                .size(11.0),
+                        ),
+                    );
                 })
                 .response;
 
@@ -3895,7 +4024,22 @@ impl PulseGlassApp {
 
             click_resp.context_menu(|ui| {
                 ui.set_min_width(170.0);
-                ui.label(RichText::new(&name).strong().color(secondary));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if let Some(tex_id) = icon_id {
+                        ui.add(
+                            egui::Image::new((tex_id, egui::vec2(16.0, 16.0)))
+                                .rounding(Rounding::same(3.0)),
+                        );
+                    } else {
+                        app_icons::paint_fallback_app_icon(
+                            ui,
+                            16.0,
+                            Color32::from_rgb(155, 168, 185),
+                        );
+                    }
+                    ui.label(RichText::new(&name).strong().color(secondary));
+                });
                 ui.separator();
                 if ui
                     .add_enabled(!exe_path.is_empty(), egui::Button::new(tr_open))
@@ -4738,6 +4882,21 @@ impl PulseGlassApp {
                 .changed()
             {
                 let _ = set_autostart(self.autostart_enabled);
+            }
+
+            #[cfg(windows)]
+            if ui
+                .checkbox(
+                    &mut self.settings.taskbar_context_menu,
+                    tr.t(
+                        "Görev çubuğu sağ tık menüsünde göster (Görev Yöneticisi ile birlikte)",
+                        "Show in Taskbar right-click menu (alongside Task Manager)",
+                    ),
+                )
+                .changed()
+            {
+                let _ = set_taskbar_menu_enabled(self.settings.taskbar_context_menu);
+                save_settings(&self.settings);
             }
 
             ui.add_space(6.0);
